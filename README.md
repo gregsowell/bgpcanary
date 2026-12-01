@@ -9,9 +9,11 @@ It's for networks with their own ASN: ISPs, hosting companies, enterprises, univ
 session and no access to your routers**: everything comes from public route collectors and measurement
 networks.
 
-**Watch it:** [a short video](https://www.youtube.com/watch?v=CD37HJx4V_A) for a quick look, or
-[the full walkthrough](https://www.youtube.com/watch?v=WHPlrrQDq4Y) that clicks through every page.
-[The blog post](https://gregsowell.com/?p=8226) covers each part in writing.
+<table>
+<tr><td width="50%" align="center" valign="top"><a href="https://www.youtube.com/watch?v=CD37HJx4V_A"><img src="https://img.youtube.com/vi/CD37HJx4V_A/maxresdefault.jpg" alt="Play the short video on YouTube"></a><br><b>▶ <a href="https://www.youtube.com/watch?v=CD37HJx4V_A">Watch the short video</a></b><br><sub>A quick look, in 42 seconds</sub></td><td width="50%" align="center" valign="top"><a href="https://www.youtube.com/watch?v=WHPlrrQDq4Y"><img src="https://img.youtube.com/vi/WHPlrrQDq4Y/maxresdefault.jpg" alt="Play the full walkthrough on YouTube"></a><br><b>▶ <a href="https://www.youtube.com/watch?v=WHPlrrQDq4Y">Watch the full walkthrough</a></b><br><sub>Every page, clicked through, in 22 minutes</sub></td></tr>
+</table>
+
+<p align="center"><b>Prefer reading?</b> <a href="https://gregsowell.com/?p=8226"><b>The blog post</b></a> covers each part in writing.</p>
 
 <p align="center">
   <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/tree-event-dark.webp"><img src="docs/images/tree-event-light.webp" alt="The connectivity tree replaying an outage: branches that dropped out turn red"></picture>

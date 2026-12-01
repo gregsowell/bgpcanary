@@ -9,6 +9,10 @@ It's for networks with their own ASN: ISPs, hosting companies, enterprises, univ
 session and no access to your routers**: everything comes from public route collectors and measurement
 networks.
 
+**Watch it:** [a short video](https://www.youtube.com/watch?v=CD37HJx4V_A) for a quick look, or
+[the full walkthrough](https://www.youtube.com/watch?v=WHPlrrQDq4Y) that clicks through every page.
+[The blog post](https://gregsowell.com/?p=8226) covers each part in writing.
+
 <p align="center">
   <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/tree-event-dark.webp"><img src="docs/images/tree-event-light.webp" alt="The connectivity tree replaying an outage: branches that dropped out turn red"></picture>
   <br><em>The connectivity tree replaying a real outage: visibility fell to 4 of 332 RIS peers, and every branch that

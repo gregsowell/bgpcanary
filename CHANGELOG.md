@@ -6,6 +6,9 @@ anything, and major releases may need you to read the notes before upgrading.
 
 ## [Unreleased]
 
+### Added
+- **Container: the initial admin password can stay out of the log.** For container logs that go somewhere other people can read: with `BGPCANARY_HIDE_INITIAL_PASSWORD=1` set before the first start, the log says where the password is instead of printing it. As before, it's in the owner-only `initial-admin-password` file in the data volume until it's changed. (Proposed in [#10](https://github.com/gregsowell/bgpcanary/pull/10).)
+
 ## [1.7.10] - 2026-11-24
 
 ### Added

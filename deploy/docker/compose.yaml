@@ -21,6 +21,9 @@ services:
       BGPCANARY_BASE_URL: ""
       # Only to try it over plain http://<host>:8080 without a proxy (then also publish "8080:8080" above):
       # BGPCANARY_INSECURE_COOKIES: "1"
+      # If these logs go somewhere other people can read, keep the first admin password out of them (set before
+      # the first start; the log then says where the password is):
+      # BGPCANARY_HIDE_INITIAL_PASSWORD: "1"
     # hardening: the app only writes to its volume and /tmp, and needs no privileges
     read_only: true
     tmpfs:

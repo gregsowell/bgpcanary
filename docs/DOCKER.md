@@ -159,7 +159,9 @@ around the per-address login limit. The per-account limits still apply. To close
 ## First start
 
 1. Get the initial admin password from `docker logs bgpcanary`. Until you change it, it's also in the volume:
-   `docker exec bgpcanary cat /var/lib/bgpcanary/initial-admin-password`.
+   `docker exec bgpcanary cat /var/lib/bgpcanary/initial-admin-password`. If your container logs go somewhere
+   other people can read, set `BGPCANARY_HIDE_INITIAL_PASSWORD=1` before the first start: the log then says
+   where the password is instead of showing it.
 2. Open the site, sign in as **admin** and choose a new password.
 3. Enter your ASN and prefixes. bgpcanary restarts itself inside the container to apply them; the container keeps
    running. It then loads 90 days of history, usually in a few minutes, with a progress bar on every page. Live
@@ -176,6 +178,7 @@ All are optional. Everything else is set in the web UI, as on a server install.
 | `BGPCANARY_BASE_URL` | (none) | The address people use, e.g. `https://bgp.example.com`, for links in alerts. It's read only when the config file is first created. To change it later, use Settings › Alert channels. |
 | `BGPCANARY_TRUSTED_PROXIES` | the private ranges | Reverse proxies whose X-Forwarded-For and X-Forwarded-Proto headers are believed, besides the machine itself: addresses or networks, comma-separated. `none` means only the machine itself. See [above](#which-addresses-may-send-these-headers). |
 | `BGPCANARY_INSECURE_COOKIES` | off | `1` allows signing in over plain HTTP. Only for testing. |
+| `BGPCANARY_HIDE_INITIAL_PASSWORD` | off | `1` keeps the initial admin password out of the log, which then only says where it is (the `initial-admin-password` file in the volume). Set it before the first start: it can't take back a password that's already been logged. |
 | `BGPCANARY_HOST`, `BGPCANARY_PORT` | `0.0.0.0`, `8080` | Where the app listens inside the container (useful with host networking). |
 | `BGPCANARY_CONFIG` | `/var/lib/bgpcanary/config.toml` | The config file. It's created on first start if it doesn't exist. Point this at your own file, mounted read-only, if you prefer. |
 | `TZ` | `UTC` | Time zone for the few local times the command line prints. Log lines are in UTC; the web UI uses your browser's time zone. |

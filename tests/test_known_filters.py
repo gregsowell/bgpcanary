@@ -335,6 +335,36 @@ def test_the_config_file_lists_them(tmp_path):
         config.load(str(p))
 
 
+STDLIB_ONLY = """
+import sys
+class StdlibOnly:   # the system's python3, as install.sh runs it: nothing from requirements.txt
+    def find_spec(self, name, path=None, target=None):
+        top = name.partition(".")[0]
+        if top != "bgpcanary" and top not in sys.stdlib_module_names:
+            raise ModuleNotFoundError(f"No module named {name!r} (the standard library alone here)")
+sys.meta_path.insert(0, StdlibOnly())
+sys.path.insert(0, sys.argv[1])
+from bgpcanary import config
+print(len(config.load(sys.argv[2]).transit_filter_ignore))
+"""
+
+
+def test_the_config_file_loads_with_the_standard_library_alone(tmp_path):
+    """install.sh checks the config file with the system's python3, before the venv exists and on every update:
+    config.load() must import nothing from requirements.txt. (1.7.11's first build parsed the known filters in
+    transit.py, which imports httpx: CI's installer job caught it.)"""
+    import subprocess
+    import sys
+    from pathlib import Path
+    p = tmp_path / "c.toml"
+    p.write_text(open(CONFIG, encoding="utf-8").read() + '\n[detection]\ntransit_filter_ignore = ["AS64511 behind '
+                 'AS64496", "any behind AS64497 for 192.0.2.0/24"]\n', encoding="utf-8")
+    repo = str(Path(__file__).resolve().parent.parent)
+    r = subprocess.run([sys.executable, "-c", STDLIB_ONLY, repo, str(p)], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "2"
+
+
 # ------------------------------------------------------------------------------------------------ the pages
 NOTICE = 9301   # a transit filter notice in the seeded app: AS64512 not carrying 192.0.2.0/24 from AS64496
 NKEY = f"tf|{P1}|{U1}|{T3}"

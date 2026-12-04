@@ -25,12 +25,12 @@ pages, marked as known, and the upstream-down explanation still counts it.
 """
 import ipaddress
 import logging
-import re
-import secrets
 import time
 
 from . import db, paths, ripe
-from .config import normalize_prefix
+# what a known filter is and the config file's syntax for one live in config.py, which install.sh loads with
+# the system's python3 (the standard library alone); the pages and the tests use them as transit.*
+from .config import asn_or_any, new_known, parse_known  # noqa: F401
 
 log = logging.getLogger("bgpcanary.transit")
 KV_TOGGLE = "transit_filter_enabled"
@@ -82,55 +82,6 @@ def verdict(tails, direct, asn, u, t):
 
 
 # ---------------------------------------------------------------------------------------------- known filters
-def asn_or_any(value):
-    """An AS number as typed ("AS64511", "64511") or None for "any" (also blank). ValueError otherwise."""
-    s = str(value if value is not None else "").strip()
-    if s.lower() in ("", "any", "*"):
-        return None
-    m = re.fullmatch(r"(?:AS)?(\d{1,10})", s, re.I)
-    if not m or not 0 < int(m.group(1)) < 2 ** 32:
-        raise ValueError(f"{s[:30]!r} isn't an AS number")
-    return int(m.group(1))
-
-
-def new_known(transit, upstream, prefix=None, until=None, note="", by="", source="web", now=None):
-    """One known filter, checked (ValueError if it isn't one): `transit` behind `upstream` (None: any, not both), for
-    `prefix` (None: all your prefixes), `until` None (for good), "fixed" (until the transit carries you from the
-    upstream again: needs both) or a unix time."""
-    for a in (transit, upstream):
-        if a is not None and not 0 < int(a) < 2 ** 32:
-            raise ValueError(f"AS{a} isn't an AS number")
-    if transit is None and upstream is None:
-        raise ValueError("name the transit, the upstream or both (any transit behind any upstream would be every "
-                         "notice: switch the transit filter check off for that)")
-    if until == "fixed" and (transit is None or upstream is None):
-        raise ValueError('"until it carries you again" needs one transit behind one upstream')
-    if until is not None and until != "fixed" and not isinstance(until, (int, float)):
-        raise ValueError("bad end")
-    return {"id": secrets.token_hex(5), "transit": None if transit is None else int(transit),
-            "upstream": None if upstream is None else int(upstream),
-            "prefix": normalize_prefix(prefix) if prefix else None, "until": until,
-            "note": " ".join(str(note or "").split())[:200], "by": by, "at": time.time() if now is None else now,
-            "source": source}
-
-
-_LINE = re.compile(r"\s*(AS\d+|any)\s+behind\s+(AS\d+|any)(?:\s+for\s+(\S+))?\s*", re.I)
-
-
-def parse_known(line):
-    """A known filter as the config file writes it: "AS64511 behind AS64496", "any behind AS64496" (every transit
-    behind that upstream), "AS64511 behind any" (behind every upstream), each optionally followed by
-    "for 192.0.2.0/24". For good. ValueError if it isn't one."""
-    m = _LINE.fullmatch(str(line))
-    if not m:
-        raise ValueError(f'transit_filter_ignore: {str(line)[:60]!r} isn\'t "AS<transit> behind AS<upstream>" '
-                         f'(either may be "any"), optionally followed by "for <prefix>"')
-    try:
-        return new_known(asn_or_any(m.group(1)), asn_or_any(m.group(2)), m.group(3), source="file", now=0)
-    except ValueError as ex:
-        raise ValueError(f"transit_filter_ignore: {str(line)[:60]!r}: {ex}") from None
-
-
 def matches(k, prefix, u, t):
     """Does known filter `k` cover transit `t` behind upstream `u` for `prefix`?"""
     return ((k.get("transit") is None or k["transit"] == t) and (k.get("upstream") is None or k["upstream"] == u)

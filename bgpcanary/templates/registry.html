@@ -1,9 +1,10 @@
 {% extends "base.html" %}
 {% block title %}Registry · {{ cfg.site_name }}{% endblock %}
 {% macro named(a) %}AS{{ a }}{% if names.get(a) %} {{ names.get(a) }}{% endif %}{% endmacro %}
+{% import "_known.html" as known with context %}
 {% block content %}
 <h1>Registry watch</h1>
-{% if msg %}<div class="msg">{{ msg }}</div>{% endif %}
+{% if msg %}<div class="msg {{ 'err' if err }}">{{ msg }}</div>{% endif %}
 <div class="panel">
   <div class="toolbar">
     <p class="muted" style="margin:0;flex:1">Checks the routing registries that providers use to build their filters, every {{ cfg.registry_minutes }} min. It looks at IRR route objects (RADB, ARIN, LEVEL3, NTTCOM, ALTDB, RIPE and others, via whois.radb.net), the as-sets that list AS{{ cfg.asn }}, a simulation of the filters your upstreams' transits would build, and RPKI. Problems open events: warnings for anything that can break or hijack your routing, FYI notices for the rest. Every change is logged below, so you can see when a registry changed before the effect shows up in BGP.</p>
@@ -66,7 +67,8 @@
         <tr><th>Its transit / peer</th><th class="right">Carrying you now</th><th>Why</th></tr>
         {% for r in reality.get(f.upstream, []) %}
         <tr><td>AS{{ r.transit }} <span class="muted">{{ names.get(r.transit, '') }}</span></td>
-          <td class="right">{% if r.ours %}<span class="badge b-ok">{{ r.ours }} peers</span>{% elif r.how == 'direct' %}<span class="badge b-info">directly</span>{% elif r.how == 'other' %}<span class="badge b-info">via AS{{ r.via[0] }}</span>{% else %}<span class="badge b-info">no</span>{% endif %}</td>
+          <td class="right">{% if r.ours %}<span class="badge b-ok">{{ r.ours }} peers</span>{% elif r.how == 'direct' %}<span class="badge b-info">directly</span>{% elif r.how == 'other' %}<span class="badge b-info">via AS{{ r.via[0] }}</span>{% else %}<span class="badge b-info">no</span>{% endif %}
+            {% if r.known_list or r.stoppable %}<div style="margin-top:4px;white-space:nowrap">{{ known.badge(r) }} {{ known.actions(r, f.upstream, '/registry') }}</div>{% endif %}</td>
           <td style="font-size:13px">
             {% if r.ours and r.own_sets %}Its own as-set <span class="mono">{{ r.own_sets|join(', ') }}</span> lists you, so it doesn't depend on AS{{ f.upstream }}'s registration
             {% elif r.ours and f.includes_prefix %}AS{{ f.upstream }}'s registration includes you

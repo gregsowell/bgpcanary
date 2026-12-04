@@ -65,6 +65,8 @@ class Config:
     transit_filter_check: bool
     transit_filter_min_peers: int
     transit_filter_minutes: int
+    transit_filter_clear_hours: int   # a notice clears once the transit has been seen carrying you this long
+    transit_filter_ignore: list       # known filters from the config file (transit.parse_known), never reported
     registry_watch: bool
     registry_minutes: int
     covering_ignore: list
@@ -260,6 +262,9 @@ TUNING = [
                                     "peers than this."}),
     ("transit_filter_minutes", "Transit filter check", "Check every (minutes)", "int",
      {"min": 2, "max": 1440, "help": "The check is switched on or off with its alert type (Alert channels › What to alert on)."}),
+    ("transit_filter_clear_hours", "Transit filter check", "Clear a notice after (hours)", "int",
+     {"min": 1, "max": 168, "help": "A notice clears once the transit has been seen carrying you for this long. "
+                                    "Filters don't change by the minute, so a short good spell doesn't clear it."}),
     ("registry_minutes", "Registry watch", "Check every (minutes)", "int",
      {"min": 10, "max": 1440, "help": "IRR, as-set, filter simulation and RPKI checks. Switched on or off "
                                       "with its alert types (Alert channels) or on the Registry page."}),
@@ -435,7 +440,8 @@ ALERT_TYPES = [
      "desc": "One of your upstream's transits carries the upstream's own prefixes straight from it but yours not at "
              "all, or only the long way round: usually a prefix filter or IRR issue. One that reaches you another "
              "way (your own neighbour, or through another upstream of yours) is using its best route and isn't "
-             "reported.", "tuning": ["transit_filter_min_peers", "transit_filter_minutes"]},
+             "reported, nor is a filter you've marked as known.",
+     "tuning": ["transit_filter_min_peers", "transit_filter_minutes", "transit_filter_clear_hours"]},
     {"kind": "rv_collector", "group": "Background checks", "name": "Route Views collector stopped working (FYI)",
      "sev": ("info", "warning"),
      "desc": "A Route Views collector stopped working for everyone and was replaced by the one that sees your prefixes "
@@ -559,6 +565,18 @@ def plain_ip(text):
     return str(a)
 
 
+def _known_from_file(items):
+    """[detection] transit_filter_ignore: known transit filters, one string each ("AS64511 behind AS64496", see
+    transit.parse_known). ValueError for one that isn't."""
+    from .transit import parse_known   # (transit imports this module)
+    out = []
+    for i, line in enumerate([items] if isinstance(items, str) else list(items)):
+        k = parse_known(line)
+        k["id"] = f"file-{i + 1}"
+        out.append(k)
+    return out
+
+
 def load(path: str = DEFAULT_PATH) -> Config:
     try:
         return _load(path)
@@ -616,6 +634,8 @@ def _load(path):
         transit_filter_check=bool(det.get("transit_filter_check", True)),
         transit_filter_min_peers=int(det.get("transit_filter_min_peers", 5)),
         transit_filter_minutes=int(det.get("transit_filter_minutes", 10)),
+        transit_filter_clear_hours=int(det.get("transit_filter_clear_hours", 6)),
+        transit_filter_ignore=_known_from_file(det.get("transit_filter_ignore", [])),
         registry_watch=bool(det.get("registry_watch", True)),
         registry_minutes=int(det.get("registry_minutes", 60)),
         covering_ignore=list(det.get("covering_ignore", [])),

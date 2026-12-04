@@ -34,8 +34,9 @@ document.addEventListener("DOMContentLoaded", () => {
   if (gif) gif.addEventListener("click", () => window.eventTree && window.eventTree.evidenceGif(gif, st));
 });
 </script>
-{% if msg %}<div class="msg">{{ msg }}</div>{% endif %}
+{% if msg %}<div class="msg {{ 'err' if err }}">{{ msg }}</div>{% endif %}
 {% if nb %}{% include "_neighbour.html" %}{% endif %}
+{% if kf %}{% include "_known_filter.html" %}{% endif %}
 {% set cf = (ev.detail|fromjson).confirm %}
 {% if cf %}
 {# an outage checked against Route Views / Atlas / the control prefixes when it opened (Service._confirm_outage) #}

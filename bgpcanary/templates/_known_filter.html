@@ -1,0 +1,52 @@
+{# A transit filter notice: is it a filter you already know about? (transit.py's known filters.) Admins stop it being
+   reported here: one click for this transit behind this upstream, for all your prefixes and for good, or more options.
+   Alerts link here (#known-filter). Needs kf (web.known_panel) and back. #}
+{% set tl %}AS{{ kf.transit }}{% if kf.tname %} {{ kf.tname }}{% endif %}{% endset %}
+{% set ul %}AS{{ kf.upstream }}{% if kf.uname %} {{ kf.uname }}{% endif %}{% endset %}
+<div class="panel" id="known-filter">
+  {% if kf.matching %}
+  <h2>A known filter <span class="badge b-info">not reported</span></h2>
+  <p style="margin-top:0">The transit filter check doesn't report {{ tl }} not carrying your prefix from {{ ul }}: it's marked as a known filter.</p>
+  <ul style="margin:0;padding-left:20px">
+    {% for k in kf.matching %}
+    <li style="margin-bottom:4px"><strong>{{ k.text }}</strong>, {% if k.until is number %}until <time data-ts="{{ k.until }}"></time>{% else %}{{ k.until_text }}{% endif %}{% if k.note %}: “{{ k.note }}”{% endif %}
+      <span class="muted" style="font-size:12px">{% if k.source == 'file' %}(set in the config file){% else %}(marked by {{ k.by or 'an admin' }}, <time data-ts="{{ k.at }}"></time>){% endif %}</span>
+      {% if is_admin and k.source != 'file' %}<form method="post" action="/transit-filter/known/{{ k.id }}/delete" class="inline"><input type="hidden" name="back" value="{{ back }}"><button type="submit">Remove</button></form>{% endif %}</li>
+    {% endfor %}
+  </ul>
+  <p class="muted" style="font-size:12px;margin-bottom:0">Removed, it's checked again: if it still isn't carrying you, a notice opens after two checks in a row. All known filters are under Settings › <a href="/settings/alerts#known-filters">Alert channels</a>.</p>
+  {% else %}
+  <h2>A filter you already know about?</h2>
+  <p style="margin-top:0">If you know why {{ tl }} doesn't carry your prefix from {{ ul }} (it accepts only certain prefixes from it, say, or you keep this prefix away from it on purpose), bgpcanary can stop reporting it. It stays on the Registry page, in the transit filter check's table on the Settings page and in the tree, marked as a known filter{% if not ev.end_ts %}, and this notice closes without a “cleared” alert{% endif %}.</p>
+  {% if is_admin %}
+  <form method="post" action="/transit-filter/known" class="toolbar" style="margin:0">
+    <input type="hidden" name="transit" value="{{ kf.transit }}"><input type="hidden" name="upstream" value="{{ kf.upstream }}">
+    <input type="hidden" name="until" value="forever"><input type="hidden" name="back" value="{{ back }}">
+    <button type="submit" class="primary">Stop reporting {{ tl }} behind {{ ul }}</button>
+    <span class="muted" style="font-size:12px">for all your prefixes, for good</span>
+  </form>
+  <details style="margin-top:10px"><summary class="muted">More options</summary>
+    <form method="post" action="/transit-filter/known" style="margin-top:8px">
+      <input type="hidden" name="transit" value="{{ kf.transit }}"><input type="hidden" name="upstream" value="{{ kf.upstream }}">
+      <input type="hidden" name="prefix" value="{{ kf.prefix }}"><input type="hidden" name="back" value="{{ back }}">
+      <div style="display:grid;gap:6px">
+        <label><input type="radio" name="scope" value="pair" checked> {{ tl }} behind {{ ul }}, for all your prefixes</label>
+        {% if kf.monitored and cfg.prefixes|length > 1 %}<label><input type="radio" name="scope" value="prefix"> {{ tl }} behind {{ ul }}, only for {{ kf.prefix }} <span class="muted" style="font-size:12px">(a prefix you keep away from it on purpose)</span></label>{% endif %}
+        <label><input type="radio" name="scope" value="transit"> {{ tl }} behind any of your upstreams <span class="muted" style="font-size:12px">(you've asked them all not to send your routes to it)</span></label>
+        <label><input type="radio" name="scope" value="upstream"> every transit behind {{ ul }} <span class="muted" style="font-size:12px">(an upstream that keeps your routes to itself or its region)</span></label>
+      </div>
+      <div class="toolbar" style="margin:10px 0 0">
+        <label>How long <select name="until">
+          <option value="forever">for good</option>
+          <option value="fixed">until it carries you again</option>
+          <option value="7">for 7 days</option>
+          <option value="30">for 30 days</option></select></label>
+        <input name="note" maxlength="200" placeholder="Note (optional): why it's known, a ticket number…" style="flex:1;min-width:220px">
+        <button type="submit">Stop reporting</button>
+      </div>
+      <p class="muted" style="font-size:12px;margin:6px 0 0">“Until it carries you again” ends by itself once {{ tl }} is seen carrying your prefix from {{ ul }}, so a later break is reported again: handy while a ticket is open. It goes with one transit behind one upstream (the first choices above). After 7 or 30 days the check reports it again if it's still filtered.</p>
+    </form>
+  </details>
+  {% else %}<p class="muted" style="margin-bottom:0">An admin can mark it as a known filter here.</p>{% endif %}
+  {% endif %}
+</div>

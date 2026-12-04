@@ -152,6 +152,9 @@ class Engine:
         self.rib_ver: dict[str, int] = {}
         self._vis, self._summ = {}, {}
         self.anomalies: dict[str, dict] = {}
+        # the transit filter check's known filters that would be reported otherwise ("tf|prefix|upstream|transit"):
+        # no notice is open for them, but the upstream-down explanation still counts them (transit.py keeps this)
+        self.known_filters: set[str] = set()
         # a gap filler (for_gap): entries with "id" None are known from the live engine or the gap's starting state;
         # they get no event, and nothing is closed when they end
         self.gap_fill = False
@@ -769,8 +772,11 @@ class Engine:
             dropped = [t for t, k in sorted(fb.items(), key=lambda x: -x[1])
                        if k >= 3 and fa.get(t, 0) <= k * pct / 100]
             still = sorted(((t, k) for t, k in fa.items() if k and t not in dropped), key=lambda x: -x[1])
-            # its other transits that don't pass your prefix on from it (open transit-filter notices)
+            # its other transits that don't pass your prefix on from it (open transit-filter notices, and the filters
+            # marked as known, which have none)
             filtered = sorted({int(k.split("|")[3]) for k in self.anomalies if k.startswith(f"tf|{p}|{u}|")} - set(fb))
+            known = sorted({int(k.split("|")[3]) for k in self.known_filters if k.startswith(f"tf|{p}|{u}|")}
+                           - set(fb) - set(filtered))
             took = [w for w, k in sorted(ups.items(), key=lambda x: -(x[1] - was.get(x[0], 0)))
                     if w != u and k > was.get(w, 0)][:2]
             lbl = self._label(u)
@@ -782,12 +788,17 @@ class Engine:
             if still:
                 note.append(f"{', '.join(f'{self._label(t)} ({k})' for t, k in still[:3])} still carr"
                             f"{'ies' if len(still) == 1 else 'y'} you on from it.")
-            if filtered:
-                many, gone = len(filtered) > 1, (f"without {self._labels(dropped)} " if dropped else "")
-                note.append(f"Its other transit{'s' if many else ''} {self._labels(filtered)} "
+            if filtered or known:
+                both = sorted(set(filtered) | set(known))
+                many, gone = len(both) > 1, (f"without {self._labels(dropped)} " if dropped else "")
+                marked = (f"; you've marked {self._labels(known)} as a known filter{'s' if len(known) > 1 else ''}"
+                          if known else "")
+                note.append(f"Its other transit{'s' if many else ''} {self._labels(both)} "
                             f"{'don' if many else 'doesn'}'t carry your prefix from it (the transit filter check found "
-                            f"that earlier), so {gone}your routes have nowhere else to go through {lbl}. Worth asking "
-                            f"{lbl} to get {'them' if many else 'it'} to accept your prefix.")
+                            f"that earlier{marked}), so {gone}your routes have nowhere else to go through {lbl}."
+                            + (f" Worth asking {lbl} to get "
+                               f"{self._labels(filtered) if known else 'them' if many else 'it'} to accept your prefix."
+                               if filtered else ""))
             else:
                 note.append(f"Either {lbl} lost its own upstream connectivity, or its link to you went down.")
             if took:
@@ -798,7 +809,8 @@ class Engine:
                 f"({top} → {n} RIS peers)",
                 {"key": key, "upstream": u, "baseline": top, "carrying": n,
                  "carried_on_by": [[t, k] for t, k in sorted(fb.items(), key=lambda x: -x[1])][:8],
-                 "now_carried_on_by": [[t, k] for t, k in still][:8], "dropped": dropped, "filtered_transits": filtered,
+                 "now_carried_on_by": [[t, k] for t, k in still][:8], "dropped": dropped,
+                 "filtered_transits": sorted(set(filtered) | set(known)), "known_filter_transits": known,
                  "moved_to": took, "note": " ".join(note)})
             self.anomalies[key] = {"id": eid, "zero_since": None, "sev": "warning", "ref": top, "low": n, "since": None}
         hist.append((now, ups, fronts))
@@ -1428,6 +1440,7 @@ def for_gap(cfg, conn, peering, live, start):
     f.seed_baseline(start)
     f.last_bucket = int(-(-start // f.B) * f.B)
     f.anomalies = {k: dict(copy.deepcopy(a), id=None) for k, a in live.anomalies.items()}
+    f.known_filters = set(live.known_filters)
     for p, m in f.mons.items():
         lm = live.mons.get(p)
         if lm and lm.state == "down":   # an outage open across the gap isn't a new one

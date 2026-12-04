@@ -1,0 +1,24 @@
+{# Known transit filters (transit.py) in the tables that list your upstreams' transits (Settings › Transit filter
+   check, the Registry page). Rows come from web.known_marks (known_list, stoppable). Import with context: the
+   buttons are for admins (is_admin). #}
+{% macro badge(r) -%}
+  {% if r.known_list %}<span class="badge b-info" title="{% for k in r.known_list %}{{ k.text }}, {{ k.until_text }}{% if k.note %}: {{ k.note }}{% endif %}{% if not loop.last %}; {% endif %}{% endfor %}">known filter</span>{% endif %}
+{%- endmacro %}
+
+{# "Stop reporting" for a row the check reports (this transit behind this upstream, all prefixes, for good: also
+   when a known filter covers only some of your prefixes), or "Remove" for the known filter that is exactly that; any
+   other covering it is managed in the list. #}
+{% macro actions(r, upstream, back) -%}
+  {% if is_admin %}
+  {% if r.stoppable %}
+    <form method="post" action="/transit-filter/known" class="inline">
+      <input type="hidden" name="transit" value="{{ r.transit }}"><input type="hidden" name="upstream" value="{{ upstream }}">
+      <input type="hidden" name="until" value="forever"><input type="hidden" name="back" value="{{ back }}">
+      <button type="submit" class="small" style="padding:2px 8px" title="A filter you already know about: stop reporting AS{{ r.transit }} behind AS{{ upstream }}, for all your prefixes, for good (more choices on a notice's page and under Settings › Alert channels)">Stop reporting</button></form>
+  {% elif r.known_list %}
+    {% for k in r.known_list if k.source != 'file' and k.transit == r.transit and k.upstream == upstream and not k.prefix %}
+    <form method="post" action="/transit-filter/known/{{ k.id }}/delete" class="inline"><input type="hidden" name="back" value="{{ back }}"><button type="submit" class="small" style="padding:2px 8px" title="Check it again: reported after two checks in a row if it still isn't carrying you">Remove</button></form>
+    {% else %}<a class="small" href="/settings/alerts#known-filters">known filters</a>{% endfor %}
+  {% endif %}
+  {% endif %}
+{%- endmacro %}

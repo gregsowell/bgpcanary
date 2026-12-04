@@ -43,7 +43,7 @@ networks.
   - **upstream shifts**: a large share of the internet switching providers within minutes, such as a session flap, naming the network behind your upstreams whose way to you changed;
   - **reachability loss**: RIPE Atlas probes can't reach your addresses, even when BGP looks fine.
 - **Background checks:**
-  - transits that carry your upstream's routes but not yours, usually a prefix-filter problem;
+  - transits that carry your upstream's routes but not yours, usually a prefix-filter problem (one you already know about is a click to stop reporting);
   - IRR route objects, as-sets, RPKI/ROA validity, and simulated upstream filters, with a change log.
 - **BGP data:** the RIS peers' current paths grouped by the way in (transit → upstream) and the next network out, next to what Route Views' collectors see; what changed, as bursts of old → new paths with the changed hops marked; the raw update log; the collectors' raw `show ip bgp`.
 - **Reachability:** ping and traceroute toward you from Route Views' collectors, on a schedule and when something breaks, and, with RIPE Atlas (optional):

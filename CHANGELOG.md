@@ -6,8 +6,23 @@ anything, and major releases may need you to read the notes before upgrading.
 
 ## [Unreleased]
 
+## [1.7.11] - 2026-12-03
+
 ### Added
+- **Known transit filters: stop reporting a transit you already know won't carry you.** Your upstream's transit may accept only certain prefixes from it, or you may keep a prefix away from a network on purpose. The transit filter check reported such a transit every time it ran, with nothing to do about it but switch the check off. Now an admin marks it as a known filter and it isn't reported. From:
+  - **the notice's page:** *Stop reporting AS64511 behind AS64496* does it in one click, for all your prefixes and for good. *More options* chooses which (only for one prefix, that transit behind any of your upstreams, or every transit behind that upstream), how long (for good, until it carries you again, 7 or 30 days) and a note. Transit-filter alerts link there (*Known filter? Stop reporting it*). The link only opens the page, so a mail scanner that follows links can't mark anything;
+  - **the Registry page's *who carries you* table and the transit filter check's table on the Settings page:** *Stop reporting* next to a transit that isn't carrying you;
+  - **Settings › Alert channels › Known transit filters:** the list, with Remove, and a form to add one by AS number;
+  - **the config file:** `[detection] transit_filter_ignore = ["AS64511 behind AS64496", "any behind AS64497 for 192.0.2.0/24"]`.
+
+  The open notices it covers close without a "cleared" alert. It stays on the tables and in the tree, marked as a known filter, and an upstream-down alert still counts it among the transits that don't carry your prefix. Removed, it's checked again. See [Known transit filters](docs/CONFIGURATION.md#known-transit-filters).
 - **Container: the initial admin password can stay out of the log.** For container logs that go somewhere other people can read: with `BGPCANARY_HIDE_INITIAL_PASSWORD=1` set before the first start, the log says where the password is instead of printing it. As before, it's in the owner-only `initial-admin-password` file in the data volume until it's changed. (Proposed in [#10](https://github.com/gregsowell/bgpcanary/pull/10).)
+
+### Changed
+- **A *Transit not carrying you* notice clears only once the transit has carried you for 6 hours.** It cleared after two checks in a row that didn't flag it, and that included checks where RIPEstat showed the transit too thinly to judge. Filters don't change by the minute, so many notices that cleared that way opened again within the hour, and each time sent another "cleared" alert. Now:
+  - a notice clears once the transit has been seen carrying you (or reaching you another way) for 6 hours; *Clear a notice after* under the alert's settings changes that;
+  - a notice whose transit RIS barely sees behind your upstream any more closes after a day;
+  - a check that can't decide (RIPEstat didn't answer, say) changes nothing.
 
 ## [1.7.10] - 2026-11-24
 
@@ -518,7 +533,8 @@ First public release.
 - Admin and viewer roles; all settings in the web UI.
 - Installer for Rocky / AlmaLinux / RHEL 9 and 10, `bgpcanary-update` with backups and rollback, `bgpcanary-uninstall`, and an in-app update notice.
 
-[Unreleased]: https://github.com/gregsowell/bgpcanary/compare/v1.7.10...HEAD
+[Unreleased]: https://github.com/gregsowell/bgpcanary/compare/v1.7.11...HEAD
+[1.7.11]: https://github.com/gregsowell/bgpcanary/compare/v1.7.10...v1.7.11
 [1.7.10]: https://github.com/gregsowell/bgpcanary/compare/v1.7.9...v1.7.10
 [1.7.9]: https://github.com/gregsowell/bgpcanary/compare/v1.7.8...v1.7.9
 [1.7.8]: https://github.com/gregsowell/bgpcanary/compare/v1.7.7...v1.7.8

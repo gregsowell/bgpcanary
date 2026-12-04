@@ -877,7 +877,7 @@ async def events_replay_page(request: Request):
 
 
 @app.get("/events/{eid}", response_class=HTMLResponse)
-async def event_page(request: Request, eid: int, msg: str = ""):
+async def event_page(request: Request, eid: int, msg: str = "", err: int = 0):
     user(request)
     conn = rconn()
     ev = conn.execute("SELECT * FROM events WHERE id=?", (eid,)).fetchone()
@@ -904,12 +904,13 @@ async def event_page(request: Request, eid: int, msg: str = ""):
                         "AND (stopped IS NULL OR stopped>=?) ORDER BY created DESC LIMIT 1", (end, ev["start_ts"])).fetchone()
     nb = event_neighbour(ev)
     nb_info = neighbour_info(conn, nb) if nb else None
+    kf = known_panel(conn, ev)
     conn.close()
     return render(request, "event.html", ev=ev, raw=raw, probes=probes, snaps=snaps, alerts=alerts_sent,
                   win_start=win_start, win_end=win_end, atlas_msms=atlas_msms,
                   atlas_target=base["target"] if base else None, evd=ev_data, compare_all=",".join(svc.atlas.targets()),
-                  nb=nb_info, back=f"/events/{eid}", msg=msg, shown_prefix=shown, chart_prefix=charted,
-                  kind_names=KIND_NAMES)
+                  nb=nb_info, kf=kf, back=f"/events/{eid}", msg=msg, err=err, shown_prefix=shown,
+                  chart_prefix=charted, kind_names=KIND_NAMES)
 
 
 def chart_window(ev):
@@ -1217,8 +1218,8 @@ async def upstream_neighbors(data):
             data["names"][str(a)] = nm
     # for the tree's "not carrying you" (see replay.js build): the neighbours you've configured, and the transit
     # filter check's latest look at each (upstream, transit) pair: how many RIS peers see the transit carrying the
-    # upstream's own prefixes (ref), yours from it (ours) and yours at all (elsewhere), and its verdict (how, n,
-    # via: see transit.verdict)
+    # upstream's own prefixes (ref), yours from it (ours) and yours at all (elsewhere), its verdict (how, n,
+    # via: see transit.verdict), and whether it's marked as a known filter
     data["known_neighbours"] = sorted(set(cfg.expected_upstreams) | set(cfg.peers))
     pfx = set(data.get("prefixes") or data.get("combined") or [data.get("prefix")])
     rows = {}
@@ -1226,6 +1227,7 @@ async def upstream_neighbors(data):
         key = f"{r['upstream']}|{r['transit']}"
         if r["prefix"] in pfx and (key not in rows or r["ref"] > rows[key]["ref"]):
             rows[key] = {k: r.get(k) for k in ("ref", "ours", "elsewhere", "flag", "how", "n", "via")}
+            rows[key]["known"] = bool(r.get("known"))
     data["transit_check"] = {"rows": rows, "min_peers": cfg.transit_filter_min_peers, "at": svc.transit.last_run}
     return data
 
@@ -1741,7 +1743,7 @@ async def action_resync(request: Request):
 
 
 @app.get("/settings", response_class=HTMLResponse)
-async def settings_page(request: Request, msg: str = ""):
+async def settings_page(request: Request, msg: str = "", err: int = 0):
     me = user(request)
     conn = rconn()
     log_rows = conn.execute("SELECT a.*, e.title FROM alert_log a LEFT JOIN events e ON e.id=a.event_id "
@@ -1751,12 +1753,12 @@ async def settings_page(request: Request, msg: str = ""):
     oldest = conn.execute("SELECT MIN(ts) t FROM buckets").fetchone()["t"]
     conn.close()
     size = os.path.getsize(cfg.db_path) if os.path.exists(cfg.db_path) else 0
-    tf_rows = svc.transit.last_result
+    tf_rows = known_marks(svc.aconn, svc.transit.last_result)   # (known filters: marked, and an admin can add one)
     conn = rconn()
     nm = names(conn, {r["upstream"] for r in tf_rows} | {r["transit"] for r in tf_rows}
                | {a for r in tf_rows for a in r.get("via", [])[:1]})
     conn.close()
-    return render(request, "settings.html", msg=msg, log_rows=log_rows, counts=counts, size=size, oldest=oldest,
+    return render(request, "settings.html", msg=msg, err=err, log_rows=log_rows, counts=counts, size=size, oldest=oldest,
                   tf_enabled=transit.enabled(cfg, svc.aconn), tf_rows=tf_rows, tf_last=svc.transit.last_run, names=nm,
                   reg_enabled=registry.enabled(cfg, svc.aconn),
                   atlas_on=atlas.enabled(svc.aconn),
@@ -1768,7 +1770,7 @@ async def settings_page(request: Request, msg: str = ""):
 
 
 @app.get("/registry", response_class=HTMLResponse)
-async def registry_page(request: Request, msg: str = ""):
+async def registry_page(request: Request, msg: str = "", err: int = 0):
     user(request)
     conn = rconn()
     hist = conn.execute("SELECT * FROM events WHERE kind IN ('registry','filter_sim','irr_change','asset_change') "
@@ -1802,10 +1804,10 @@ async def registry_page(request: Request, msg: str = ""):
             asns.add(t)
             asns.update(v["via"][:1])
         rows.sort(key=lambda r: (-r["ours"], -(r["ref"] or 0)))
-        reality[u] = rows
+        reality[u] = known_marks(svc.aconn, rows, u)   # (known filters: marked, and an admin can add one)
         asns.add(u)
     nm = names(svc.aconn, asns)
-    return render(request, "registry.html", msg=msg, rep=rep, last=svc.registry.last_run,
+    return render(request, "registry.html", msg=msg, err=err, rep=rep, last=svc.registry.last_run,
                   running=svc.registry.running, reg_enabled=registry.enabled(cfg, svc.aconn), hist=hist,
                   reality=reality, names=nm)
 
@@ -1879,6 +1881,114 @@ async def toggle_transit_filter(request: Request, enabled: str = Form("")):
         svc.transit.close_all("turned off")
         msg = "Transit filter check turned off. Its open notices were closed quietly."
     return RedirectResponse(f"/settings?msg={quote(msg)}", status_code=303)
+
+
+# ------------------------------------------------------------------------- known transit filters (transit.py)
+KNOWN_BACK = re.compile(r"/events/\d+|/registry|/settings|/settings/alerts")
+
+
+def known_rows(conn, filters):
+    """Known filters for a page: each with `text` (what it covers, networks named) and `until_text`."""
+    nm = names(conn, {a for k in filters for a in (k.get("transit"), k.get("upstream")) if a})
+    label = lambda a: f"AS{a}" + (f" {nm[a]}" if nm.get(a) else "")
+    return [dict(k, text=transit.describe(k, label), until_text=transit.until_text(k)) for k in filters]
+
+
+def known_marks(conn, rows, upstream=None):
+    """The transit tables' rows (Settings, Registry) with the known filters covering each (`known_list`), and whether
+    an admin may stop it being reported there (`stoppable`: it's reported now, for a prefix no known filter covers).
+    The Registry's rows are for one `upstream` and all your prefixes; the check's own rows name theirs."""
+    filters = known_rows(conn, transit.known_filters(cfg, conn))
+    out = []
+    for r in rows:
+        u, t = r.get("upstream", upstream), r["transit"]
+        pfx = [r["prefix"]] if r.get("prefix") else list(cfg.prefixes)
+        kl = [k for k in filters if any(transit.matches(k, p, u, t) for p in pfx)]
+        covered = all(any(transit.matches(k, p, u, t) for k in kl) for p in pfx)
+        out.append(dict(r, known_list=kl, stoppable=not covered and r["how"] in ("round", "never")
+                        and (r.get("ref") or 0) >= cfg.transit_filter_min_peers))
+    return out
+
+
+def known_panel(conn, ev):
+    """A transit filter notice's "a filter you already know about?" panel (_known_filter.html): its transit, upstream
+    and prefix, named, and the known filters covering it. None for other events."""
+    if ev["kind"] != "transit_filter":
+        return None
+    d = json.loads(ev["detail"] or "{}")
+    t, u = d.get("transit"), d.get("upstream")
+    if not t or not u:
+        return None
+    nm = names(conn, [t, u])
+    return {"transit": t, "upstream": u, "prefix": ev["prefix"], "tname": nm.get(t, ""), "uname": nm.get(u, ""),
+            "monitored": ev["prefix"] in cfg.prefixes,
+            "matching": known_rows(conn, [k for k in transit.known_filters(cfg, conn)
+                                          if transit.matches(k, ev["prefix"], u, t)])}
+
+
+def _known_back(back, msg, err=False):
+    """Back to the page the form was on, with the outcome at the top (no #anchor: it would scroll the message out of
+    sight; the notice's panel is right below it anyway)."""
+    back = back if KNOWN_BACK.fullmatch(back or "") else "/settings/alerts"
+    return RedirectResponse(f"{back}?msg={quote(msg)}" + ("&err=1" if err else ""), status_code=303)
+
+
+@app.post("/transit-filter/known")
+async def known_filter_add(request: Request):
+    """Mark a transit filter as known: from a notice's page, the transit tables (Settings, Registry) or the list under
+    Settings › Alert channels. The check doesn't report it from now on, and its open notices close without a
+    "cleared" alert. Fields: transit, upstream (an AS number, or "any"/blank), prefix (blank: all), or scope (pair,
+    prefix, transit, upstream: what of the given transit, upstream and prefix it covers), until (transit.UNTIL), note."""
+    who = admin(request)
+    f = await request.form()
+    back = str(f.get("back", ""))
+    try:
+        t, u = transit.asn_or_any(f.get("transit")), transit.asn_or_any(f.get("upstream"))
+        prefix, scope = str(f.get("prefix") or "").strip() or None, str(f.get("scope") or "")
+        if scope in ("pair", "transit", "upstream"):
+            prefix = None
+        if scope == "transit":
+            u = None
+        elif scope == "upstream":
+            t = None
+        if prefix:
+            prefix = config.normalize_prefix(prefix)
+            if prefix not in cfg.prefixes:
+                raise ValueError(f"{prefix} isn't one of your monitored prefixes")
+        choice = str(f.get("until") or "forever")
+        if choice not in transit.UNTIL:
+            raise ValueError("pick how long it lasts")
+        until = transit.UNTIL[choice]
+        k = transit.new_known(t, u, prefix, time.time() + until * 86400 if isinstance(until, int) else until,
+                              str(f.get("note") or ""), who)
+    except ValueError as ex:
+        return _known_back(back, f"Not saved: {ex}.", err=True)
+    replaced = transit.add_known(svc.aconn, k)
+    closed = svc.transit.apply_known()
+    row = known_rows(svc.aconn, [k])[0]
+    log.info("user %s marked %s as a known transit filter, %s%s", who, transit.describe(k), row["until_text"],
+             f" ({k['note']})" if k["note"] else "")
+    lasts = f"for {choice} days" if isinstance(until, int) else row["until_text"]   # (the page shows the end in local time)
+    msg = (f"{'Updated' if replaced else 'Saved'}: {row['text']} is a known filter, {lasts}. The transit filter check "
+           f"doesn't report it.")
+    if closed:
+        msg += f" {closed} open notice{'s were' if closed > 1 else ' was'} closed without a “cleared” alert."
+    return _known_back(back, msg)
+
+
+@app.post("/transit-filter/known/{kid}/delete")
+async def known_filter_remove(request: Request, kid: str, back: str = Form("")):
+    """Take a known filter off the list (one added on the pages; the config file's stay): it's checked again, and
+    reported after two flagged checks in a row as ever."""
+    who = admin(request)
+    k = transit.remove_known(svc.aconn, kid)
+    if not k:
+        return _known_back(back, "Not removed: that known filter isn't on the list (any more).", err=True)
+    svc.transit.apply_known()
+    row = known_rows(svc.aconn, [k])[0]
+    log.info("user %s removed the known transit filter %s", who, transit.describe(k))
+    return _known_back(back, f"Removed: {row['text']} is checked again. If it still isn't carrying you, a notice "
+                             f"opens after two checks in a row.")
 
 
 # ---------------------------------------------------------------------- monitoring settings (admins)
@@ -2218,7 +2328,8 @@ async def _alert_settings(request, msg="", err=0, form=None):
     groups, types = _alert_types(form)
     return render(request, "alert_settings.html", msg=msg, err=err, general=d, email=em, hooks=hooks,
                   from_db=db.kv_get(svc.aconn, config.ALERT_KV) is not None, groups=groups, types=types,
-                  atlas_on=atlas.enabled(svc.aconn), kinds_saved=bool(cfg.alert_kinds))
+                  atlas_on=atlas.enabled(svc.aconn), kinds_saved=bool(cfg.alert_kinds),
+                  known=known_rows(svc.aconn, transit.known_filters(cfg, svc.aconn)))
 
 
 @app.post("/settings/alerts/types", response_class=HTMLResponse)

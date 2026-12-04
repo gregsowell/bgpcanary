@@ -136,14 +136,27 @@ def build(cfg, ev, phase):
     text = f"{state}: {ev['title']}\n" + "\n".join(f"{k}: {v}" for k, v in fields)
     if link:
         text += f"\n{link}"
+    if known_link(ev, phase, link):
+        text += f"\n{KNOWN_LABEL}: {known_link(ev, phase, link)}"
     return subject, text, fields, link, state
+
+
+KNOWN_LABEL = "Known filter? Stop reporting it"
+
+
+def known_link(ev, phase, link):
+    """A transit filter notice's second link: its page's "a filter you know about?" panel, where an admin can stop it
+    being reported (transit.py's known filters). Only a link to the page: mail scanners open the links in a message,
+    so following one changes nothing."""
+    return f"{link}#known-filter" if link and phase == "open" and ev.get("kind") == "transit_filter" else ""
 
 
 SEV_COLOR = {"critical": "#c8262b", "warning": "#c77700", "info": "#3b6fd6", "resolved": "#1a8a4a"}
 
 
-def _html(subject, fields, link, state, sev, images):
-    """HTML body: header bar, details table, inline tree images (cid:), link."""
+def _html(subject, fields, link, state, sev, images, known=""):
+    """HTML body: header bar, details table, inline tree images (cid:), link (and a transit filter notice's
+    known_link)."""
     e = lambda s: html.escape(str(s))
     color = SEV_COLOR.get(sev, "#3b6fd6")
     rows = "".join(f'<tr><td style="padding:4px 12px 4px 0;color:#5f6b7a;white-space:nowrap;vertical-align:top">{e(k)}'
@@ -151,8 +164,9 @@ def _html(subject, fields, link, state, sev, images):
     imgs = "".join(f'<p style="margin:18px 0 6px;font-weight:600">{e(cap)}</p>'
                    f'<img src="cid:{cid}" alt="{e(cap)}" style="max-width:100%;border:1px solid #e1e5ea;border-radius:6px">'
                    for cid, _png, cap in images)
+    also = f'<a href="{e(known)}" style="margin-left:14px;color:{color}">{e(KNOWN_LABEL)}</a>' if known else ""
     btn = (f'<p style="margin-top:18px"><a href="{e(link)}" style="background:{color};color:#fff;padding:8px 14px;'
-           f'border-radius:6px;text-decoration:none">Open in bgpcanary</a></p>') if link else ""
+           f'border-radius:6px;text-decoration:none">Open in bgpcanary</a>{also}</p>') if link else ""
     return (f'<div style="font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;font-size:14px;color:#1b1f24;'
             f'max-width:1120px"><div style="border-left:6px solid {color};padding:6px 12px;margin-bottom:12px">'
             f'<div style="font-size:12px;font-weight:700;color:{color};letter-spacing:.04em">{e(state)}</div>'
@@ -197,7 +211,9 @@ def _slack_payload(ev, phase, subject, fields, link, state):
     blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": head}},
               {"type": "section", "text": {"type": "mrkdwn", "text": body}}]
     if link:
-        blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": f"<{link}|Open in bgpcanary>"}]})
+        known = known_link(ev, phase, link)
+        blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": f"<{link}|Open in bgpcanary>"
+                                                         + (f" · <{known}|{KNOWN_LABEL}>" if known else "")}]})
     return {"text": f"{state}: {ev['title']}", "blocks": blocks}
 
 
@@ -221,6 +237,8 @@ def _teams_payload(ev, phase, subject, fields, link, state):
     }
     if link:
         card["actions"] = [{"type": "Action.OpenUrl", "title": "Open in bgpcanary", "url": link}]
+        if known_link(ev, phase, link):
+            card["actions"].append({"type": "Action.OpenUrl", "title": KNOWN_LABEL, "url": known_link(ev, phase, link)})
     return {"type": "message", "summary": subject,
             "attachments": [{"contentType": "application/vnd.microsoft.card.adaptive", "contentUrl": None, "content": card}]}
 
@@ -233,7 +251,7 @@ async def send(cfg, conn, ev, phase, only=None, images=()):
     results = []
     if (only == "email" or (only is None and cfg.email.enabled)) and cfg.email.recipients:
         sev = "resolved" if phase == "close" and ev.get("severity") != "info" else ev.get("severity", "info")
-        body = _html(subject, fields, link, state, sev, images)
+        body = _html(subject, fields, link, state, sev, images, known_link(ev, phase, link))
         if images:
             text += "\n\n(The HTML version of this email includes connectivity-tree images: " + \
                     ", ".join(cap for _cid, _png, cap in images) + ".)"

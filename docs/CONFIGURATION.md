@@ -76,10 +76,56 @@ Settings › Monitored network shows which exchanges PeeringDB lists for you, wi
 | Covering announcement | warning | |
 | Your ASN in someone else's path | warning | |
 | Unmonitored prefix from your ASN | warning | |
-| Transit not carrying you | info | An upstream's transit carries the upstream's routes straight from it but yours not at all, or only the long way round (through that upstream, but not straight from it): usually a prefix filter. One that reaches you another way, your own neighbour or a network behind another upstream of yours, is using its best route and isn't reported. A neighbour with an open "unexpected upstream" warning isn't judged until it's filed as a transit |
+| Transit not carrying you | info | An upstream's transit carries the upstream's routes straight from it but yours not at all, or only the long way round (through that upstream, but not straight from it): usually a prefix filter. One that reaches you another way, your own neighbour or a network behind another upstream of yours, is using its best route and isn't reported. A neighbour with an open "unexpected upstream" warning isn't judged until it's filed as a transit. A notice clears once the transit has been seen carrying you for 6 hours (*Clear a notice after*), not after a short good spell. One you know about and can't get fixed can be [marked as a known filter](#known-transit-filters) |
 | Registry problem / filter simulation / IRR / as-set change | info–critical | From the registry watch |
 | Watched path changed | info | A network on the [Path finder](#path-finder)'s watch list: the path to it (or back from it) changed in two checks in a row |
 | Route Views collector stopped working | info / warning | A Route Views collector stopped working for everyone and was replaced by the one that sees the most paths to your prefixes, or dropped if none sees five ([Collectors that stop working](#collectors-that-stop-working)). A warning instead when one hasn't answered your server for days but Route Views still gets data from it, or when none of them has |
+
+### Known transit filters
+
+Some transits will never carry your prefix, and that's fine: your upstream says its transit accepts only certain
+prefixes from it, say, or you keep a prefix away from that network on purpose. The transit filter check would
+report each one every time, so mark it as a known filter instead and it isn't reported. Admins can do that from:
+
+- **the notice's page.** *Stop reporting AS64511 behind AS64496* does it in one click, for all your prefixes and
+  for good. *More options* gives the choices below. Transit-filter alerts (email, Slack, Teams) link there:
+  *Known filter? Stop reporting it*. The link only opens the page, and nothing changes until an admin presses
+  the button, so a mail scanner that follows links can't mark anything;
+- **the tables that list your upstreams' transits:** *who carries you* on the Registry page, and the transit
+  filter check's table under *Background checks* on the Settings page. *Stop reporting* sits next to a transit
+  that isn't carrying you;
+- **Settings › Alert channels › Known transit filters,** which lists them all, with Remove, and adds one by AS
+  number.
+
+| Choice | Options |
+|---|---|
+| Which | this transit behind this upstream (the one-click choice) · only for one prefix · this transit behind any of your upstreams (you've asked them all not to send your routes to it) · every transit behind this upstream (an upstream that keeps your routes to itself or its region) |
+| How long | for good · until it carries you again (one transit behind one upstream only: it ends by itself once the transit is seen carrying your prefix from that upstream, so a later break is reported again; handy while a ticket is open) · 7 days · 30 days |
+| Note | optional: why it's known, a ticket number |
+
+Once marked:
+- the open notices it covers close without a "cleared" alert;
+- the Registry and Settings tables and the tree's tooltip still show it, marked as a known filter;
+- an upstream-down alert still counts it among the transits that don't carry your prefix ("you've marked
+  AS64511 as a known filter"), since your routes have nowhere to go through it either way.
+
+Remove one and it's checked again: if it still isn't carrying you, a notice opens after two checks in a row.
+Viewers see the marks but can't change them.
+
+The config file can list them too, under `[detection]`. They're for good, shown on the list as "in the config
+file", and changed only there (restart after editing):
+
+```toml
+[detection]
+transit_filter_ignore = [
+  "AS64511 behind AS64496",                 # this transit behind this upstream
+  "AS64511 behind any",                     # ...behind any of your upstreams
+  "any behind AS64497 for 192.0.2.0/24",    # every transit behind this upstream, for one prefix
+]
+```
+
+`any behind any` is refused: to stop the check altogether, switch it off under *Background checks* on the
+Settings page.
 
 ## Detection & data sources (Settings › Detection & data sources)
 

@@ -148,6 +148,13 @@ RIPEstat), including the ones that carry none of your paths *through that upstre
   normally win, so your prefix is probably not accepted on that session.
 - A neighbour that peers with you privately where RIS has no vantage point can still show red. List it under
   **Peers** in Settings › Monitored network and it's treated as your direct neighbour.
+- A transit that won't ever carry you, and you know why (your upstream says it accepts only certain prefixes
+  from it, say), can be marked as a known filter: *Stop reporting* on the notice's page, the Registry page or
+  the Settings page. It stays red on the tree, and its tooltip says it's a known filter. See
+  [Known transit filters](CONFIGURATION.md#known-transit-filters).
+- A *Transit not carrying you* notice clears only once the transit has been seen carrying you for 6 hours
+  (*Clear a notice after*), so a short good spell doesn't clear it only for it to open again an hour later. When RIS
+  barely sees that transit behind your upstream any more, the notice closes after a day.
 
 ## No data / "RIS Live disconnected"
 

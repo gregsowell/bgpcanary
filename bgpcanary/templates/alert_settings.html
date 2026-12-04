@@ -54,6 +54,7 @@
           {% elif x.kind == 'bool' %}<input type="checkbox" name="t_{{ x.attr }}" value="1" {{ 'checked' if x.value and x.value not in ('0', 'false', 'off') }}>
           {% else %}<input name="t_{{ x.attr }}" value="{{ x.value }}" inputmode="decimal" style="width:90px"{% if x.opts.min is defined %} data-min="{{ x.opts.min }}"{% endif %}>{% endif %}
           <span style="display:block;font-size:11px">{{ x.opts.help }}</span></label>
+        {% if loop.last and t.kind == 'transit_filter' %}<div style="font-size:12px"><a href="#known-filters">Known filters</a>: {{ known|length }} not reported</div>{% endif %}
         {% else %}<span class="muted" style="font-size:12px">{% if t.kind == 'upstream_missing' or t.kind == 'unexpected_upstream' %}Uses the expected upstreams under <a href="/settings/monitor">Monitored network</a>.{% elif t.kind == 'blip' %}Uses the outage thresholds above.{% elif t.kind == 'new_peer' %}Uses your exchanges (from PeeringDB) and the peers under <a href="/settings/monitor">Monitored network</a>.{% elif t.check == 'registry' %}Uses the registry watch (interval above).{% else %}No settings.{% endif %}</span>{% endfor %}</td>
     </tr>
     {% endfor %}
@@ -65,6 +66,40 @@
       <a href="/settings/advanced">Detection &amp; data sources</a> and <a href="/settings/atlas">RIPE Atlas</a>.</span>
   </div>
   </form>
+</div>
+
+{# transit.py's known filters: the ones added on the pages (Remove puts them back under check) and the config file's #}
+<div class="panel scroll" id="known-filters">
+  <h2>Known transit filters <span class="badge b-info">not reported</span></h2>
+  <p class="muted" style="margin-top:0;font-size:13px">Transits that don't carry your prefix from one of your upstreams, for a reason you already know: the upstream says
+  its transit accepts only certain prefixes from it, say, or you keep a prefix away from that network on purpose. The transit filter check doesn't report them, but
+  they stay on the Registry page, in its table on the Settings page and in the tree, marked as known. Mark one from its notice's page (the alert links there) or from
+  those tables, or add it here. Removed, it's checked again, and reported after two checks in a row if it still isn't carrying you.</p>
+  <table>
+    <tr><th>Known filter</th><th>How long</th><th>Note</th><th>Marked</th><th></th></tr>
+    {% for k in known %}
+    <tr><td>{{ k.text }}</td><td>{% if k.until is number %}until <time data-ts="{{ k.until }}"></time>{% else %}{{ k.until_text }}{% endif %}</td><td>{{ k.note }}</td>
+      <td class="muted" style="font-size:12px">{% if k.source == 'file' %}in the config file{% else %}{{ k.by }}, <time data-ts="{{ k.at }}"></time>{% endif %}</td>
+      <td>{% if k.source != 'file' %}<form method="post" action="/transit-filter/known/{{ k.id }}/delete" class="inline"><input type="hidden" name="back" value="/settings/alerts"><button type="submit">Remove</button></form>{% endif %}</td></tr>
+    {% else %}<tr><td colspan="5" class="muted">None. Every transit that doesn't carry you is reported.</td></tr>{% endfor %}
+  </table>
+  <h2 style="margin-top:18px">Add one</h2>
+  <form method="post" action="/transit-filter/known" class="toolbar" autocomplete="off">
+    <input type="hidden" name="back" value="/settings/alerts">
+    <label>Transit <input name="transit" placeholder="AS64511 or any" style="width:130px"></label>
+    <label>behind <input name="upstream" placeholder="AS64496 or any" style="width:130px"></label>
+    <label>for <select name="prefix"><option value="">all your prefixes</option>{% for p in cfg.prefixes %}<option value="{{ p }}">{{ p }}</option>{% endfor %}</select></label>
+    <select name="until" aria-label="How long">
+      <option value="forever">for good</option>
+      <option value="fixed">until it carries you again</option>
+      <option value="7">for 7 days</option>
+      <option value="30">for 30 days</option></select>
+    <input name="note" maxlength="200" placeholder="Note (optional)" style="flex:1;min-width:200px">
+    <button class="primary" type="submit">Add</button>
+  </form>
+  <p class="muted" style="font-size:12px;margin-bottom:0">"any" for the transit covers every transit behind that upstream; for the upstream, that transit behind any of yours. "Until it carries
+  you again" needs both, and ends by itself once the transit is seen carrying your prefix from that upstream. The config file can list them too, for good:
+  <code>[detection] transit_filter_ignore = ["AS64511 behind AS64496", "any behind AS64497 for 192.0.2.0/24"]</code>.</p>
 </div>
 
 <div class="panel" id="email">

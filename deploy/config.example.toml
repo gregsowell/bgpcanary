@@ -54,6 +54,11 @@ transit_lost_warn_minutes = 5    # ...and a warning once that lasts this long (0
 transit_filter_check = true
 transit_filter_min_peers = 5     # ignore transits that carry the upstream's prefixes to fewer RIS peers
 transit_filter_minutes = 10
+transit_filter_clear_hours = 6   # a notice clears once the transit has carried you for this long
+# Known filters: transits that will never carry you, for a reason you know. Not reported. Also marked from a
+# notice's page, the Registry and Settings pages, or Settings > Alert channels (the list).
+# "AS64511 behind AS64496", "AS64511 behind any", "any behind AS64497", "... for 192.0.2.0/24"
+transit_filter_ignore = []
 # Registry watch: IRR route objects, as-set membership, simulated upstream filters, RPKI.
 # Can also be switched on/off on the Registry page.
 registry_watch = true

@@ -23,7 +23,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from . import (REPO, __version__, alerts, atlas, auth, charts, config, db, evidence, evidence_pdf, pathfinder, paths,
                peering, registry, ripe, tracer, transit, tree, updates, watch)
-from .changes import burst_text, bursts_of, chain_key, path_changes
+from .changes import DIRECT, burst_text, bursts_of, chain_key, path_changes
 from .service import Service
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
@@ -550,6 +550,8 @@ def grouped_chains(cache, s):
 
 
 def chain_label(c, nm):
+    if not c:   # (a path of your ASN alone: no upstream in it)
+        return DIRECT
     if c.startswith("peers:"):
         return "Private peers" if c[6:] == peering.PRIVATE else f"Peers at {c[6:]}"
     return " → ".join(f"AS{x} {nm.get(int(x), '')}".strip() for x in c.split())

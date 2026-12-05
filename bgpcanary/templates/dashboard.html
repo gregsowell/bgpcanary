@@ -180,7 +180,7 @@
   <div class="scroll"><table>
     <tr><th>Chain (transit → upstream)</th><th class="right">Peers</th><th class="right">Prefixes</th><th style="width:25%">Share</th></tr>
     {% for c, n, k in combined.chains %}
-    <tr><td>{% if c.startswith('peers:') %}<span class="badge b-info">peers</span> {{ 'Private peering' if c[6:] == 'Private peering' else 'Peers at ' ~ c[6:] }}{% else %}{% for a in c.split() %}<a href="https://bgp.tools/as/{{ a }}" target="_blank" rel="noopener">AS{{ a }}</a> <span class="muted">{{ names.get(a|int, '') }}</span>{% if not loop.last %} → {% endif %}{% endfor %}{% endif %} → AS{{ cfg.asn }}</td>
+    <tr><td>{% if c.startswith('peers:') %}<span class="badge b-info">peers</span> {{ 'Private peering' if c[6:] == 'Private peering' else 'Peers at ' ~ c[6:] }}{% else %}{% for a in c.split() %}<a href="https://bgp.tools/as/{{ a }}" target="_blank" rel="noopener">AS{{ a }}</a> <span class="muted">{{ names.get(a|int, '') }}</span>{% if not loop.last %} → {% endif %}{% endfor %}{% endif %}{% if c %} → AS{{ cfg.asn }}{% else %}AS{{ cfg.asn }} <span class="muted">directly · no upstream in the path</span>{% endif %}</td>
       <td class="right">{{ n }}</td>
       <td class="right">{{ k }} of {{ sel|length }}</td>
       <td><div class="bar"><span style="width:{{ (100 * n / combined.paths) if combined.paths else 0 }}%"></span></div></td></tr>
@@ -193,7 +193,7 @@
   <div class="scroll"><table>
     <tr><th>Chain (transit → upstream)</th><th class="right">Peers</th><th style="width:30%">Share</th></tr>
     {% for c, n in s.chains %}
-    <tr><td>{% if c.startswith('peers:') %}<span class="badge b-info">peers</span> {{ 'Private peering' if c[6:] == 'Private peering' else 'Peers at ' ~ c[6:] }}{% else %}{% for a in c.split() %}<a href="https://bgp.tools/as/{{ a }}" target="_blank" rel="noopener">AS{{ a }}</a> <span class="muted">{{ names.get(a|int, '') }}</span>{% if not loop.last %} → {% endif %}{% endfor %}{% endif %} → AS{{ cfg.asn }}</td>
+    <tr><td>{% if c.startswith('peers:') %}<span class="badge b-info">peers</span> {{ 'Private peering' if c[6:] == 'Private peering' else 'Peers at ' ~ c[6:] }}{% else %}{% for a in c.split() %}<a href="https://bgp.tools/as/{{ a }}" target="_blank" rel="noopener">AS{{ a }}</a> <span class="muted">{{ names.get(a|int, '') }}</span>{% if not loop.last %} → {% endif %}{% endfor %}{% endif %}{% if c %} → AS{{ cfg.asn }}{% else %}AS{{ cfg.asn }} <span class="muted">directly · no upstream in the path</span>{% endif %}</td>
       <td class="right">{{ n }}</td>
       <td><div class="bar"><span style="width:{{ (100 * n / s.visible) if s.visible else 0 }}%"></span></div></td></tr>
     {% else %}<tr><td colspan="3" class="muted">No paths yet.</td></tr>{% endfor %}

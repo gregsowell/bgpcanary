@@ -3,20 +3,27 @@ and the words for them. The BGP data page's Changes tab and an event's "around t
 from . import db, paths
 
 LIVE_SOURCES = ("ris-live", "bgplay")   # updates that are news; every other source only corrects the stored state
+DIRECT = "you directly"   # the way in of a path of your ASN alone (chain_key's (None, None))
 
 
 def chain_key(p):
     """The way in of a path toward you: (transit, upstream); (None, upstream) when the RIS peer is your upstream
-    itself; None for a path without one."""
+    itself; (None, None) for a path of your ASN alone, with no upstream in it: the RIS peer is you (your router's
+    own session with the collector) or an exchange's route server, which doesn't add itself to the path; None for
+    no path."""
     if len(p) >= 3:
         return (p[-3], p[-2])
-    return (None, p[-2]) if len(p) == 2 else None
+    if len(p) == 2:
+        return (None, p[-2])
+    return (None, None) if p else None
 
 
 def chain_text(c, nm):
     """'AS64510 TRANSIT → AS64501 UPSTREAM' for a chain_key, with the first word of each name."""
     if not c:
         return "no route"
+    if not c[1]:
+        return DIRECT
     lbl = lambda a: f"AS{a}" + (f" {nm[a].split(' ')[0]}" if nm.get(a) else "")   # noqa: E731
     return (f"{lbl(c[0])} → " if c[0] else "") + lbl(c[1])
 

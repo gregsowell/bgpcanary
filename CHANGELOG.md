@@ -6,6 +6,13 @@ anything, and major releases may need you to read the notes before upgrading.
 
 ## [Unreleased]
 
+## [1.7.12] - 2026-12-05
+
+### Fixed
+- **BGP data showed only "Internal Server Error" when a RIS peer heard your prefix with no upstream in the path** ([#14](https://github.com/gregsowell/bgpcanary/issues/14)). That RIS peer's route is your ASN alone. The peer is either your own router, with a session of its own with a RIS route collector, or an exchange's route server that feeds RIS, since route servers don't add themselves to the path. Both are common at exchanges where RIS has a collector. The *Paths* tab broke on that route. It's now a way in of its own, "you directly". Other pages misnamed the same route:
+  - the dashboard's *Current upstream chains* showed it as a bare "→ AS" and your number;
+  - the *Changes* tab and an event's "around this event" said its announcements and withdrawals had "changed further out (same way in)".
+
 ## [1.7.11] - 2026-12-03
 
 ### Added
@@ -533,7 +540,8 @@ First public release.
 - Admin and viewer roles; all settings in the web UI.
 - Installer for Rocky / AlmaLinux / RHEL 9 and 10, `bgpcanary-update` with backups and rollback, `bgpcanary-uninstall`, and an in-app update notice.
 
-[Unreleased]: https://github.com/gregsowell/bgpcanary/compare/v1.7.11...HEAD
+[Unreleased]: https://github.com/gregsowell/bgpcanary/compare/v1.7.12...HEAD
+[1.7.12]: https://github.com/gregsowell/bgpcanary/compare/v1.7.11...v1.7.12
 [1.7.11]: https://github.com/gregsowell/bgpcanary/compare/v1.7.10...v1.7.11
 [1.7.10]: https://github.com/gregsowell/bgpcanary/compare/v1.7.9...v1.7.10
 [1.7.9]: https://github.com/gregsowell/bgpcanary/compare/v1.7.8...v1.7.9

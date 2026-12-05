@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}BGP data · {{ cfg.site_name }}{% endblock %}
 {% macro named(a, muted=False) %}<span class="asn{{ ' mu' if muted }}" title="{{ names.get(a, '') }}">AS{{ a }}{% if names.get(a) %} <small>{{ names.get(a).split(' ')[0][:16] }}</small>{% endif %}</span>{% endmacro %}
-{% macro chainlbl(c) %}{% if c[0] %}{{ named(c[0]) }} <span class="muted">→</span> {% endif %}{{ named(c[1]) }} <span class="muted">→ you</span>{% endmacro %}
+{% macro chainlbl(c) %}{% if not c[1] %}you directly <span class="muted">· no upstream in the path</span>{% else %}{% if c[0] %}{{ named(c[0]) }} <span class="muted">→</span> {% endif %}{{ named(c[1]) }} <span class="muted">→ you</span>{% endif %}{% endmacro %}
 {% macro marked(marks, cls) %}{% for a, ch in marks %}{% if ch %}<span class="{{ cls }}">{{ named(a) }}</span>{% else %}{{ named(a, True) }}{% endif %} {% endfor %}{% endmacro %}
 {% macro diff(c) %}{% if c.old %}{{ marked(c.old_marks, 'gone') }}{% else %}<span class="muted">(no route)</span>{% endif %} <span class="muted">→</span> {% if c.new %}{{ marked(c.new_marks, 'came') }}{% else %}<span class="gone">withdrawn</span>{% endif %}{% endmacro %}
 {% set qs = 'prefix=' ~ prefix|urlencode %}
@@ -36,7 +36,7 @@
     </summary>
     {% for h, lst in g.hops %}
     <details class="hop">
-      <summary>{% if h %}via {{ named(h) }}{% else %}<span class="muted">the RIS peer is right in front of your upstream</span>{% endif %} <span class="muted">· {{ lst|length }} peer{{ 's' if lst|length != 1 }}</span></summary>
+      <summary>{% if h %}via {{ named(h) }}{% else %}<span class="muted">the RIS peer is {{ 'right in front of your upstream' if g.chain[0] else 'your upstream itself' if g.chain[1] else "you, or an exchange's route server (route servers don't add themselves to the path)" }}</span>{% endif %} <span class="muted">· {{ lst|length }} peer{{ 's' if lst|length != 1 }}</span></summary>
       <div class="scroll"><table class="peers">
         <tr><th>Collector</th><th>RIS peer</th><th>Full path (peer → you)</th><th>Last change</th></tr>
         {% for c in lst %}{% set tail = c.path|length - (3 if g.chain[0] else 2) %}{% set lc = last_change.get((c.collector, c.peer)) %}

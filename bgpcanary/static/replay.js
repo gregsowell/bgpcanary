@@ -50,6 +50,11 @@
     return null;
   };
 
+  // An event's healthiest point is taken before the route changes leading into it (see beforeEvent; the server's
+  // evidence.lead_in for the PDF and the emails): the run of changes up to its start, each within LEAD_GAP seconds of
+  // the next and the last within LEAD_GAP of the start, at most LEAD_MAX back.
+  const LEAD_GAP = 120, LEAD_MAX = 1800;
+
   // one color per prefix when several share one tree (up to 12 strands; more are combined into one)
   const PCOL = ["#2463eb", "#e8710a", "#12a36b", "#9b4dca", "#d23f8a", "#0f9bb5",
                 "#b8860b", "#5c6bc0", "#6d4c41", "#00796b", "#7cb342", "#455a64"];
@@ -128,22 +133,41 @@
       return out;
     }
     visibleP(p) { let n = 0; this.cur.forEach((j, i) => { if (this.pp[i] === p && this.originOk(j)) n++; }); return n; }
-    // "best": healthiest moment before the event (or in the window); "start": window start
+    // "best": healthiest moment before the event (beforeEvent), or in the window; "start": window start
     setBase(mode) {
       this.baseMode = mode;
       const keep = this.t;
       if (mode === "start") {
         this.baseT = this.D.start;
+      } else if (this.ev) {
+        this.baseT = this.beforeEvent();
       } else {
-        const limit = this.ev ? this.ev.start : this.D.end;
         let best = this.visSeries[0];
-        for (const v of this.visSeries) if (v[0] <= limit && v[1] >= best[1]) best = v;
+        for (const v of this.visSeries) if (v[0] <= this.D.end && v[1] >= best[1]) best = v;
         this.baseT = best[0];
       }
       this.seek(this.D.start); this.seek(this.baseT);
       this.baseState = Int32Array.from(this.cur);
       this.seek(this.D.start); this.seek(keep);
       if (this.dchains) this.base = this.countsFor(this.baseState, this.dchains);
+    }
+    // An event's healthiest point: the latest moment at which the most RIS peers saw the prefix, before the route
+    // changes leading into the event began. An event can be dated after its first changes (one only seen at the
+    // resync after RIPE's live feed dropped, its updates filled in from RIPE's archive later, with their own times):
+    // the moment just before its start can already be in the middle of them, and the moments before the event would
+    // be colored against one after them.
+    beforeEvent() {
+      const U = this.U, V = this.visSeries, start = this.ev.start;
+      let k = -1, limit = start;
+      while (k + 1 < U.length && U[k + 1][0] <= start) k++;
+      if (k >= 0 && start - U[k][0] <= LEAD_GAP) {
+        while (k > 0 && U[k][0] - U[k - 1][0] <= LEAD_GAP && start - U[k - 1][0] < LEAD_MAX) k--;
+        limit = Math.max(this.D.start, U[k][0] - 0.05);
+      }
+      let b = 0;   // the latest change up to the limit that left the most peers seeing it...
+      for (let i = 1; i < V.length && V[i][0] <= limit; i++) if (V[i][1] >= V[b][1]) b = i;
+      const next = V[b + 1];   // ...and the end of that stretch: the limit, when it lasted that long
+      return next && next[0] <= limit ? Math.max(V[b][0], next[0] - 0.05) : limit;
     }
     seek(t) {
       if (t < this.t) { this.cur = Int32Array.from(this.D.init); this.ptr = 0; }
@@ -413,7 +437,8 @@
         const vt = `${vis}/${this.total0} RIS peers (${pct}%)`;
         ctx.fillText(vt, 230, 42);
         ctx.fillStyle = th.muted; ctx.font = "13px system-ui, sans-serif";
-        const cmp = this.baseMode === "start" ? `colors vs ${fmtAxis(this.real(this.baseT), this.real(this.D.end) - this.real(this.D.start))}` : "colors vs healthiest point";
+        const at = fmtAxis(this.real(this.baseT), this.real(this.D.end) - this.real(this.D.start));
+        const cmp = this.baseMode === "start" ? `colors vs ${at}` : `colors vs healthiest point (${at})`;
         ctx.fillText(`${this.phase()} · ${cmp}`, 230 + ctx.measureText(vt).width + 40, 42);
       }
       // legend

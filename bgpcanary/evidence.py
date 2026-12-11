@@ -12,6 +12,7 @@ PAD = 1800   # look this far before the start and after the end
 LONG = 6 * 3600   # a window longer than this: its route changes are spelled out around the start and the end only
 BURSTS = 4        # ...and the biggest few bursts of each stretch, not every one
 RAW_CAP = 3000    # the event page's raw list of updates: at most this many, shared by its stretches
+LEAD_GAP = 120    # route changes this close together are one run (as changes.bursts_of has it): see lead_in
 
 
 def _when(ts):
@@ -29,18 +30,20 @@ def _rounds(rows, gap=120):
     return out
 
 
-def _upstream_mix(conn, prefix, ev, s, e):
-    """Peers per upstream before the event, at its most-changed bucket, and after it ended; and who moved between
-    the first two (paths.movers over the buckets' chains)."""
+def _upstream_mix(conn, prefix, ev, s, e, B):
+    """Peers per upstream before the event (the last bucket that ends before the route changes leading into it:
+    lead_in), at its most-changed bucket, and after it ended; and who moved between the first two (paths.movers over
+    the buckets' chains). A bucket's mix is the one at its end."""
     rows = db.fill_mix(conn, conn.execute("SELECT ts, visible, upstreams, chains FROM buckets WHERE prefix=? AND ts>=? "
                                           "AND ts<=? ORDER BY ts", (prefix, s, e)), prefix)
     if not rows:
         return None
     start, end = ev["start_ts"], ev["end_ts"]
+    lead = lead_in(conn, prefix, start)
     mix = lambda r: {int(k): v for k, v in json.loads(r["upstreams"] or "{}").items() if k != "None"}
-    before = next((r for r in reversed(rows) if r["ts"] < start), rows[0])
+    before = next((r for r in reversed(rows) if r["ts"] + B <= lead), rows[0])
     b = mix(before)
-    during_rows = [r for r in rows if start <= r["ts"] <= (end or e)] or [before]
+    during_rows = [r for r in rows if lead < r["ts"] + B and r["ts"] <= (end or e)] or [before]
     dist = lambda r: sum(abs(mix(r).get(u, 0) - b.get(u, 0)) for u in set(mix(r)) | set(b)) + abs(r["visible"] - before["visible"])
     worst = max(during_rows, key=dist)
     after = next((r for r in rows if end and r["ts"] >= end + 60), None) or rows[-1]
@@ -119,6 +122,45 @@ def window(ev, now=None):
     before the start (releases before 1.3.3 could close an event with an older timestamp) counts as the start."""
     now = now or time.time()
     return ev["start_ts"] - PAD, min(max(ev["end_ts"] or now, ev["start_ts"]) + PAD, now)
+
+
+def lead_in(conn, prefix, start):
+    """The moment just before the route changes leading into an event that starts at `start`: the run of path changes
+    up to `start` in which each comes within LEAD_GAP seconds of the next, the last within LEAD_GAP of `start` (at
+    most PAD back). `start` itself when no change comes that close before it.
+
+    An event can begin after its first changes: one only seen at the resync after RIPE's live feed dropped is dated
+    then, while the updates filled in later from RIPE's archive keep their own times. The moment just before such a
+    start is already in the middle of the changes, so a "before the event" taken there isn't one. (A re-announcement
+    of the path a peer already had changes nothing.) static/replay.js does the same for the tree's healthiest point."""
+    rows = conn.execute("SELECT ts, collector, peer, kind, path FROM updates WHERE +prefix=? AND ts>? AND ts<=? "
+                        "ORDER BY ts, id", (prefix, start - PAD, start)).fetchall()
+    path = lambda r: r["path"] if r and r["kind"] == "A" and r["path"] else None   # noqa: E731
+    last, times = {}, []
+    for r in rows:
+        k = (r["collector"], r["peer"])
+        if k not in last:   # where the peer stood before the stretch (one step down the per-peer index)
+            last[k] = path(conn.execute("SELECT kind, path FROM updates WHERE prefix=? AND collector=? AND peer=? AND "
+                                        "ts<=? ORDER BY ts DESC, id DESC LIMIT 1",
+                                        (prefix, *k, start - PAD)).fetchone())
+        if path(r) != last[k]:
+            last[k] = path(r)
+            times.append(r["ts"])
+    if not times or start - times[-1] > LEAD_GAP:
+        return start
+    i = len(times) - 1
+    while i and times[i] - times[i - 1] <= LEAD_GAP:
+        i -= 1
+    return times[i] - 0.05
+
+
+def before_moment(conn, prefix, start, B):
+    """The steady state an event's tree pictures are coloured against (the alert emails' and the evidence PDF's
+    "Before the event"): the end of the latest bucket with the most RIS peers seeing `prefix` in the three hours
+    before the route changes leading into the event began (lead_in). None when no bucket is stored there."""
+    r = conn.execute("SELECT ts FROM buckets WHERE prefix=? AND ts BETWEEN ? AND ? ORDER BY visible DESC, ts DESC "
+                     "LIMIT 1", (prefix, start - 3 * 3600, lead_in(conn, prefix, start) - B)).fetchone()
+    return r["ts"] + B if r else None
 
 
 def focus_prefix(conn, cfg, ev, s, e):
@@ -403,7 +445,7 @@ def collect(conn, cfg, ev, atlas_payload, nbrs, label_of, name_of):
     around = out["around"] = {"routes": [], "unheard": _unheard(conn, prefix, spans)}
     if prefix:
         B = cfg.bucket_seconds
-        out["mix"] = _upstream_mix(conn, prefix, ev, s, e)
+        out["mix"] = _upstream_mix(conn, prefix, ev, s, e, B)
         # the peers' routes at every moment looked at below, from one read of the stored history
         at = [m["ts"] + B for m in out["mix"]["moments"]] if out["mix"] else []   # (a bucket's mix is the one at its end)
         states = _states(conn, prefix, at + [s0 for _span, s0, _e0 in spans])

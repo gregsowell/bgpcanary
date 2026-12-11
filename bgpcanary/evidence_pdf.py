@@ -45,8 +45,8 @@ def _rv_paths(raw):
 
 
 TREE_NOTES = {
-    "before": "The steady state: the healthiest moment in the three hours before the event (as the alert emails "
-              "picture it), which the other pictures are coloured against.",
+    "before": "The steady state: the healthiest moment in the three hours before the event and the route changes "
+              "leading into it (as the alert emails picture it), which the other pictures are coloured against.",
     "peak": "When the routes had changed most: the \"during\" moment of the table below.",
     "after": "Where the routes settled after the event ended.",
     "now": "Where the routes stand now: the event is still open."}
@@ -54,15 +54,14 @@ TREE_NOTES = {
 
 def tree_moments(conn, cfg, ev, d):
     """The moments the PDF pictures the tree at, [(key, ts, label)]: before the event (its healthiest moment in the
-    three hours before, as the alert emails have it: the steady state, where the moment just before can already be
-    sliding), at its peak and after it or now (those of the "who carried" table and the AS path lists). Each is a
+    three hours before it and the route changes leading into it, as the alert emails have it: evidence.before_moment,
+    the steady state, where the moment just before can already be sliding), at its peak and after it or now (those of the "who carried" table and the AS path lists). Each is a
     bucket's end: a bucket's mix is the one at its end. [] when no bucket covers the event."""
     if not d["mix"]:
         return []
     B, start, ms = cfg.bucket_seconds, ev["start_ts"], d["mix"]["moments"]
-    r = conn.execute("SELECT ts FROM buckets WHERE prefix=? AND ts BETWEEN ? AND ? ORDER BY visible DESC, ts DESC "
-                     "LIMIT 1", (d["prefix"], start - 3 * 3600, start - B)).fetchone()
-    out = [("before", (r["ts"] if r else ms[0]["ts"]) + B, "Before the event")]
+    t = evidence.before_moment(conn, d["prefix"], start, B)
+    out = [("before", t if t is not None else ms[0]["ts"] + B, "Before the event")]
     for key, m, label in (("peak", ms[1], "At the peak"),
                           ("after", ms[2], "After the event") if ev["end_ts"] else ("now", ms[2], "Now")):
         if all(m["ts"] + B != t for _k, t, _l in out):   # (no route change at all: the peak is where it began)

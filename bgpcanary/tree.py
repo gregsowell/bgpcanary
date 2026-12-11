@@ -5,7 +5,7 @@ own transits/peers (always shown, so "not carrying you" is visible where RIS see
 nowhere; neighbours that reach you another way are folded into one line; and for a month after one stops
 being seen next to it at all, "no longer peered"), then the next hop out. Each image
 shows one moment; colours compare it with a reference moment (normally the healthiest point before the
-event).
+event and the route changes leading into it: evidence.before_moment).
 """
 import asyncio
 import ipaddress
@@ -17,7 +17,7 @@ import time
 
 from PIL import Image, ImageDraw, ImageFont
 
-from . import db, ripe
+from . import db, evidence, ripe
 
 log = logging.getLogger("bgpcanary.tree")
 
@@ -519,10 +519,8 @@ async def event_images(cfg, sourceapp, ev, phase, now=None, peering=None):
     conn = db.connect(cfg.db_path)
     try:
         start = ev["start_ts"]
-        # "before": the healthiest moment in the 3 hours before the event
-        r = conn.execute("SELECT ts FROM buckets WHERE prefix=? AND ts BETWEEN ? AND ? "
-                         "ORDER BY visible DESC, ts DESC LIMIT 1", (prefix, start - 3 * 3600, start - B)).fetchone()
-        t_before = (r["ts"] + B) if r else start - 300
+        # "before": the healthiest moment in the 3 hours before the event and the route changes leading into it
+        t_before = evidence.before_moment(conn, prefix, start, B) or start - 300
         moments = [("before", t_before, "Before the event")]
         if phase == "close" and ev.get("end_ts"):
             w = conn.execute("SELECT ts FROM buckets WHERE prefix=? AND ts BETWEEN ? AND ? "

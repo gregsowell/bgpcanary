@@ -6,6 +6,14 @@ anything, and major releases may need you to read the notes before upgrading.
 
 ## [Unreleased]
 
+## [1.7.13] - 2026-12-10
+
+### Fixed
+- **An event's path tree could show red dashed "dropped" branches before anything had happened.** The tree colors each moment against the event's healthiest point: the last moment before the event's start when the most RIS peers saw your prefix. But an event can be dated after its first route changes. When RIPE's live feed drops, bgpcanary only sees the changes at the resync after it and dates the event then, while the updates filled in later from RIPE's archive keep their real times. If one RIS peer also lost the route for a second during those changes, the healthiest point fell in the middle of them. The moments before the event were then compared with a moment after the changes had begun, so the colors read backwards: branches that were about to gain routes showed as dropped, and the ones about to lose them as new. Now:
+  - the healthiest point comes before the route changes leading into the event began (the run of changes up to its start, each within 2 minutes of the next), and the tree's header shows its time. The evidence GIF uses the same point;
+  - the evidence PDF's and the alert emails' *Before the event* picture uses the same rule. It used to show the moment the event was dated, which could already be after those changes;
+  - so do the *before* column of the event page's *who carried it* table and its AS path lists.
+
 ## [1.7.12] - 2026-12-05
 
 ### Fixed
@@ -540,7 +548,8 @@ First public release.
 - Admin and viewer roles; all settings in the web UI.
 - Installer for Rocky / AlmaLinux / RHEL 9 and 10, `bgpcanary-update` with backups and rollback, `bgpcanary-uninstall`, and an in-app update notice.
 
-[Unreleased]: https://github.com/gregsowell/bgpcanary/compare/v1.7.12...HEAD
+[Unreleased]: https://github.com/gregsowell/bgpcanary/compare/v1.7.13...HEAD
+[1.7.13]: https://github.com/gregsowell/bgpcanary/compare/v1.7.12...v1.7.13
 [1.7.12]: https://github.com/gregsowell/bgpcanary/compare/v1.7.11...v1.7.12
 [1.7.11]: https://github.com/gregsowell/bgpcanary/compare/v1.7.10...v1.7.11
 [1.7.10]: https://github.com/gregsowell/bgpcanary/compare/v1.7.9...v1.7.10

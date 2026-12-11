@@ -376,7 +376,7 @@ def page(web, monkeypatch):
     gone again afterwards, with any known filter the test added."""
     from bgpcanary import db, transit
 
-    async def no_lookups(sourceapp, asns):   # the pages ask RIPEstat about the upstreams' neighbours: not here
+    async def no_lookups(sourceapp, asns, timeout=None):   # the pages ask RIPEstat about the upstreams' neighbours: not here
         return {}
 
     async def no_names(asns):

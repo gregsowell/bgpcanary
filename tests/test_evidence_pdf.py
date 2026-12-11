@@ -90,7 +90,7 @@ def scene(web):
 
 @pytest.fixture(autouse=True)
 def offline(web, monkeypatch):
-    async def no_lookups(sourceapp, asns):   # the tree asks RIPEstat about the upstreams' neighbours: not here
+    async def no_lookups(sourceapp, asns, timeout=None):   # the tree asks RIPEstat about the upstreams' neighbours: not here
         return {}
     monkeypatch.setattr(web.tree, "upstream_neighbors", no_lookups)
 

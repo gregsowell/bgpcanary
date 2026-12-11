@@ -6,6 +6,34 @@ anything, and major releases may need you to read the notes before upgrading.
 
 ## [Unreleased]
 
+## [1.7.14] - 2026-12-11
+
+### Added
+- **Maintenance mode: alerts wait while you work on your network.** Settings › **Maintenance mode** (admins) turns it on for a set time: 15 minutes to 8 hours, or any number of minutes up to a day, with an optional note. It ends by itself when the time is up, so it can't be left on by mistake. While it's on, every page has a banner saying until when and who started it. Admins get *+30 min* and *End now* on the banner, and the Settings panel extends it by 15 minutes to 8 hours. Everything is watched and recorded as usual, and the alerts wait. When it ends:
+  - an event that's still going sends its alert then, marked as held during maintenance;
+  - an event that came and went during it sends nothing;
+  - an event that had alerted before maintenance began and ended during it sends its recovery.
+
+  The event page says when an event began during maintenance and which of its alerts are waiting. The API's `/api/v1/status` has a `maintenance` field, and the service log records who started, extended or ended it. See [Maintenance mode](docs/CONFIGURATION.md#maintenance-mode).
+- **A *RIS Live stopped* alert.** RIPE's RIS Live stream is how bgpcanary sees route changes as they happen. It drops now and then, and bgpcanary reconnects within minutes. When it has been cut off for 60 minutes, because it can't reconnect or isn't back in sync, a warning opens. It clears once the stream is back. Change the time (10 minutes to a day) under its alert type's settings (Alert channels › What to alert on), or with `[detection] ris_live_alert_minutes` in the config file. A connection that's up but quiet doesn't count: the stream carries only what concerns your prefixes, and that can be nothing for hours. The event is on the Events page either way; whether it sends an alert is up to its alert type. Meanwhile, as before, the looking glass is checked every few minutes, and what was missed is filled in from RIPEstat's history once the stream is back.
+- **`/healthz` says whether RIS Live is connected:** `ris_live` is `connected`, `disconnected` or `starting`, and `ris_heard_s` is the seconds since anything was last heard. That can be hours on a connection that's fine, so watch `ris_live`. Maintenance mode isn't shown there, since `/healthz` needs no sign-in. See [the API](docs/API.md#get-healthz-no-token).
+
+### Changed
+- **An alert that fails on a channel is tried again for about an hour.** If the mail server or a webhook doesn't take it, that channel alone is tried again 2, 5, 15 and 30 minutes later; the other channels aren't sent it twice. A retry says it's late and when the first try was. The event page shows what's waiting and when the next try is. An opening or escalation whose event is over by then isn't sent again, since its recovery says it all.
+- **An alert that a restart cut off goes out at the next start**, unless it's more than 6 hours old, marked as late because bgpcanary was restarted. It used to be lost.
+- **Tree pictures can't hold an alert up for long.** Drawing them waits 60 seconds at most, and the lookup of your upstreams' neighbours 20 seconds, with the upstreams looked up at the same time. After that the alert goes without its pictures. A slow RIPEstat could hold an alert for minutes.
+- **Container: a new version doesn't start if the database couldn't be backed up first.** It used to log the failure and update the database anyway, which left an update that couldn't be undone. Now it stops with the database untouched, so the previous image still runs on it, and says why. Make room and start again, or set `BGPCANARY_SKIP_BACKUP=1` to go on without a backup. See [Updating](docs/DOCKER.md#updating).
+- RIPEstat lookups share one connection instead of opening one each. The Path finder's cache of Route Views answers is capped, and background jobs are kept track of until they finish.
+- **Tests** for every route detector and for alert delivery.
+
+### Fixed
+- **A missing upstream could be reported resolved while it was still missing.** That happened in two ways:
+  - **an outage:** while the prefix couldn't be seen at all, the *Expected upstream missing* event ended, and it opened again when a few routes came back. One outage could send a string of these alerts and their recoveries. Now none opens during an outage (or the dip that starts one), and one that was already open stays open until the upstream carries the prefix again;
+  - **an upstream-down event:** when one opened for the same upstream, the missing-upstream event ended a minute later. Now it stays open.
+- **A path that ends in an AS_SET** (a set of networks from an aggregate, like `{64500,64511}`) **could read as a hijack that wasn't.** The same set read as its first member in some places and its lowest in others. Now it reads as your ASN when your ASN is in the set, and otherwise as its lowest member, everywhere.
+- **`covering_ignore` in the config file missed prefixes written differently** from how RIS writes them: upper-case IPv6, or with host bits set. They're matched now. An entry that isn't a prefix is ignored, with a warning in the log. Saved settings already did this.
+- **The summary of your ASN in many other networks' paths gave advice that didn't help.** It said to list those prefixes as monitored, or as address space you hold. The first turns them into origin-hijack alerts, and the second doesn't quiet them. It now says what it means: this is expected if you give those networks transit, and otherwise it's a leak or a forged path.
+
 ## [1.7.13] - 2026-12-10
 
 ### Fixed
@@ -548,7 +576,8 @@ First public release.
 - Admin and viewer roles; all settings in the web UI.
 - Installer for Rocky / AlmaLinux / RHEL 9 and 10, `bgpcanary-update` with backups and rollback, `bgpcanary-uninstall`, and an in-app update notice.
 
-[Unreleased]: https://github.com/gregsowell/bgpcanary/compare/v1.7.13...HEAD
+[Unreleased]: https://github.com/gregsowell/bgpcanary/compare/v1.7.14...HEAD
+[1.7.14]: https://github.com/gregsowell/bgpcanary/compare/v1.7.13...v1.7.14
 [1.7.13]: https://github.com/gregsowell/bgpcanary/compare/v1.7.12...v1.7.13
 [1.7.12]: https://github.com/gregsowell/bgpcanary/compare/v1.7.11...v1.7.12
 [1.7.11]: https://github.com/gregsowell/bgpcanary/compare/v1.7.10...v1.7.11

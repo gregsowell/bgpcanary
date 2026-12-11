@@ -12,7 +12,7 @@ import time
 
 from fastapi import APIRouter, HTTPException, Request
 
-from . import __version__, alerts, config
+from . import __version__, alerts, config, maintenance
 
 router = APIRouter(prefix="/api/v1")
 
@@ -61,8 +61,10 @@ def status_payload(conn):
     nm = web.names(conn, asns)
     open_events = conn.execute("SELECT COUNT(*) c FROM events WHERE end_ts IS NULL AND severity!='info'").fetchone()["c"]
     phase = st.get("phase") or ""
+    mw = maintenance.current(conn)
     return {"version": __version__, "phase": phase, "live": phase.startswith("live"),
             "ris_connected": bool(st.get("ws_connected")), "last_message": st.get("last_msg"),
+            "maintenance": {k: mw.get(k) for k in ("since", "until", "by", "note")} if mw else None,
             "asn": web.cfg.asn,
             "expected_upstreams": [{"asn": a, "name": nm.get(a, "")} for a in web.cfg.expected_upstreams],
             "open_events": open_events,

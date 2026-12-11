@@ -179,6 +179,7 @@ All are optional. Everything else is set in the web UI, as on a server install.
 | `BGPCANARY_TRUSTED_PROXIES` | the private ranges | Reverse proxies whose X-Forwarded-For and X-Forwarded-Proto headers are believed, besides the machine itself: addresses or networks, comma-separated. `none` means only the machine itself. See [above](#which-addresses-may-send-these-headers). |
 | `BGPCANARY_INSECURE_COOKIES` | off | `1` allows signing in over plain HTTP. Only for testing. |
 | `BGPCANARY_HIDE_INITIAL_PASSWORD` | off | `1` keeps the initial admin password out of the log, which then only says where it is (the `initial-admin-password` file in the volume). Set it before the first start: it can't take back a password that's already been logged. |
+| `BGPCANARY_SKIP_BACKUP` | off | `1` starts a new version even when the database couldn't be backed up before it (see [Updating](#updating)). Without it, a failed backup stops the start, so an update always has a way back. |
 | `BGPCANARY_HOST`, `BGPCANARY_PORT` | `0.0.0.0`, `8080` | Where the app listens inside the container (useful with host networking). |
 | `BGPCANARY_CONFIG` | `/var/lib/bgpcanary/config.toml` | The config file. It's created on first start if it doesn't exist. Point this at your own file, mounted read-only, if you prefer. |
 | `TZ` | `UTC` | Time zone for the few local times the command line prints. Log lines are in UTC; the web UI uses your browser's time zone. |
@@ -230,7 +231,9 @@ Without Compose: `docker pull ghcr.io/gregsowell/bgpcanary:latest`, then remove 
 with the same options.
 
 Before a new version first starts, it backs the database up into `backups/`, then makes any database changes it
-needs. The web UI is away for a few seconds. As on a server install, the update badge and Settings › About &
+needs. The web UI is away for a few seconds. If the backup fails (the volume is full, say), the container stops
+there and says why in its log, with the database untouched: the previous image still runs on it. Make room and
+start it again, or set `BGPCANARY_SKIP_BACKUP=1` to start the new version without a backup. As on a server install, the update badge and Settings › About &
 updates tell admins when a release is out.
 
 To choose when you move to new features, use a tag like `1.3` (bug fixes only) or an exact version.
@@ -304,7 +307,8 @@ docker compose up -d
 ## Health and monitoring
 
 The image has a health check, so `docker ps` shows `(healthy)`. For outside monitoring, `GET /healthz` returns
-`{"ok": true, "version": ...}`.
+`{"ok": true, "version": ..., "ris_live": "connected", ...}`: whether RIS Live's data is flowing is in there too
+([API.md](API.md#get-healthz-no-token)).
 
 ## Security
 

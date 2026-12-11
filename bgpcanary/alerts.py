@@ -1,5 +1,6 @@
 """Email + webhook (Slack / Microsoft Teams / generic JSON) alerting."""
 import asyncio
+import hashlib
 import html
 import json
 import logging
@@ -243,13 +244,36 @@ def _teams_payload(ev, phase, subject, fields, link, state):
             "attachments": [{"contentType": "application/vnd.microsoft.card.adaptive", "contentUrl": None, "content": card}]}
 
 
-async def send(cfg, conn, ev, phase, only=None, images=()):
-    """Send an alert on all enabled channels (or just `only`: "email" or "webhook:<index>").
+class Sent(tuple):
+    """One channel's result, (channel, ok, error), with `.key`: the channel's key (channel_key), which a retry goes
+    by."""
+
+    def __new__(cls, key, channel, ok, error):
+        t = super().__new__(cls, (channel, ok, error))
+        t.key = key
+        return t
+
+
+def channel_key(wh=None):
+    """A channel's key: "email", or for a webhook "webhook#" and a digest of its URL. Unlike its place in the list
+    ("webhook:<index>", the test buttons'), it stays the same when other webhooks are added or removed, and the URL
+    (a webhook's credential) can't be read back from it."""
+    if wh is None:
+        return "email"
+    return "webhook#" + hashlib.sha256(wh.url.encode()).hexdigest()[:16]
+
+
+async def send(cfg, conn, ev, phase, only=None, images=(), keys=None):
+    """Send an alert on all enabled channels (or just `only`: "email" or "webhook:<index>"; or just the enabled
+    channels whose channel_key is in `keys`, for a retry).
     `ev` is a dict (event row); `images` = [(cid, png_bytes, caption)] embedded in the email.
-    Returns list of (channel, ok, error)."""
+    Returns list of (channel, ok, error): Sent, with each channel's key."""
     subject, text, fields, link, state = build(cfg, ev, phase)
     results = []
-    if (only == "email" or (only is None and cfg.email.enabled)) and cfg.email.recipients:
+    if keys is not None:
+        keys = set(keys)
+    if (only == "email" or (only is None and cfg.email.enabled and (keys is None or "email" in keys))) \
+            and cfg.email.recipients:
         sev = "resolved" if phase == "close" and ev.get("severity") != "info" else ev.get("severity", "info")
         body = _html(subject, fields, link, state, sev, images, known_link(ev, phase, link))
         if images:
@@ -257,17 +281,18 @@ async def send(cfg, conn, ev, phase, only=None, images=()):
                     ", ".join(cap for _cid, _png, cap in images) + ".)"
         try:
             await asyncio.to_thread(_send_email, cfg, subject, text, body, images)
-            results.append(("email", True, None))
+            results.append(Sent("email", "email", True, None))
         except Exception as e:
             log.warning("email alert failed: %s", e)
-            results.append(("email", False, str(e)))
+            results.append(Sent("email", "email", False, str(e)))
     async with httpx.AsyncClient(timeout=20) as c:
         for i, wh in enumerate(cfg.webhooks):
             if only is not None and only != f"webhook:{i}":
                 continue
-            if only is None and not wh.enabled:
+            if only is None and (not wh.enabled or keys is not None and channel_key(wh) not in keys):
                 continue
             name = f"webhook:{wh.name or wh.format}"
+            key = channel_key(wh)
             try:
                 if wh.format == "slack":
                     payload = _slack_payload(ev, phase, subject, fields, link, state)
@@ -279,13 +304,13 @@ async def send(cfg, conn, ev, phase, only=None, images=()):
                                                                  "end_ts", "title", "min_visible", "baseline")}}
                 r = await c.post(wh.url, json=payload)
                 r.raise_for_status()
-                results.append((name, True, None))
+                results.append(Sent(key, name, True, None))
             except Exception as e:
                 # The URL is the secret (Slack / Teams paths, sig= tokens) and httpx puts it in its error text:
                 # keep it out of the alert log (which viewers can read) and the journal.
                 err = safe_error(e, wh.url)
                 log.warning("%s alert failed: %s", name, err)
-                results.append((name, False, err))
+                results.append(Sent(key, name, False, err))
     if conn is not None:
         for ch, ok, err in results:
             conn.execute("INSERT INTO alert_log(ts,event_id,channel,ok,error) VALUES(?,?,?,?,?)",

@@ -56,6 +56,14 @@
     <span class="card-open">View ↓</span>
   </a>
 
+  <a class="card {{ 'card-warn' if maint }}" href="#maintenance">
+    <div class="card-head"><span class="card-title">Maintenance mode</span>
+      {% if maint %}<span class="badge b-warning">on</span>{% else %}<span class="badge b-info">off</span>{% endif %}</div>
+    <p class="card-desc">Planned work? Hold the alerts for a set time while everything is still recorded. It ends by itself.</p>
+    <div class="card-sum">{% if maint %}Until <time data-ts="{{ maint.until }}"></time>, started by {{ maint.by }}{% else %}<span class="muted">Off.</span>{% endif %}</div>
+    <span class="card-open">{{ 'Start' if is_admin and not maint else 'View' }} ↓</span>
+  </a>
+
   <a class="card" href="{{ '/settings/atlas' if is_admin else '/atlas' }}">
     <div class="card-head"><span class="card-title">RIPE Atlas <span class="muted" style="font-weight:400;font-size:13px">optional</span></span>
       {% if atlas_on %}<span class="badge b-ok">on</span>{% else %}<span class="badge b-info">off</span>{% endif %}</div>
@@ -99,6 +107,42 @@
     <div class="card-sum">{% if mcp_on %}Serving at <span class="mono">{{ cfg.base_url }}/mcp</span>{% else %}<span class="muted">Off.{% if is_admin %} Turn it on and connect an assistant.{% else %} An admin can turn it on.{% endif %}</span>{% endif %}</div>
     <span class="card-open">{{ 'Open' if mcp_on else 'Set up' }} →</span>
   </a>
+</div>
+
+<div class="panel" id="maintenance">
+  <h2>Maintenance mode</h2>
+  {% if maint %}
+  <p style="margin-top:0"><span class="badge b-warning">on</span> until <time data-ts="{{ maint.until }}"></time>
+    ({{ ((maint.left + 59) // 60)|int }} min left), started by {{ maint.by }}{% if maint.note %}: {{ maint.note }}{% endif %}.
+    Events are recorded as usual; their alerts wait until it ends.</p>
+  {% if is_admin %}
+  <form method="post" action="/maintenance" class="inline">
+    <label>Add <select name="minutes">{% for m in maint_presets %}<option value="{{ m }}" {{ 'selected' if m == 30 }}>{{ m ~ ' min' if m < 60 else (m // 60) ~ ' h' }}</option>{% endfor %}</select></label>
+    <button type="submit" name="action" value="extend">Extend</button>
+    <button type="submit" name="action" value="end">End now</button>
+  </form>
+  {% endif %}
+  {% else %}
+  <p class="muted" style="margin-top:0">Planned work on your network? Put bgpcanary into maintenance for a set time and its alerts wait until it's over; everything is still watched and recorded. When it ends, an event that's still going sends its alert then, one that came and went sends nothing, and one alerted before it began sends its recovery. It ends by itself when the time is up (a day at most), so it can't be left on by mistake.</p>
+  {% if is_admin %}
+  <form method="post" action="/maintenance">
+    <input type="hidden" name="action" value="start">
+    <div class="maint-presets">For
+      {% for m in maint_presets %}<label><input type="radio" name="minutes" value="{{ m }}" {{ 'checked' if m == 60 }}> {{ m ~ ' min' if m < 60 else (m // 60) ~ ' h' }}</label>{% endfor %}
+      <label>or <input type="number" name="custom" min="1" max="{{ maint_max }}" placeholder="minutes" style="width:7em"> min</label>
+    </div>
+    <div class="maint-presets">
+      <input type="text" name="note" maxlength="200" placeholder="Note (optional), e.g. core router upgrade" style="flex:1;min-width:16em">
+      <button class="primary" type="submit">Start maintenance</button>
+    </div>
+  </form>
+  {% else %}<p class="muted">An admin can start it.</p>{% endif %}
+  {% endif %}
+  {% if maint_past %}
+  <details><summary class="muted">Recent maintenance</summary>
+    <table>{% for w in maint_past %}<tr><td><time data-ts="{{ w.since }}"></time> to <time data-ts="{{ w.until }}"></time></td><td>{{ w.by }}{% if w.ended_by %} <span class="muted">(ended by {{ w.ended_by }})</span>{% endif %}</td><td class="muted">{{ w.note }}</td></tr>{% endfor %}</table>
+  </details>
+  {% endif %}
 </div>
 
 {% if is_admin %}

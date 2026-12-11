@@ -457,7 +457,7 @@ class Engine:
               store=True):
         """Apply one announcement (kind 'A') or withdrawal ('W'). Returns True if state changed."""
         collector = paths.collector_name(collector)
-        norm = paths.normalize(path) if kind == "A" else None
+        norm = paths.normalize(path, self.asn) if kind == "A" else None
         table = self.rib.setdefault(prefix, {})
         key = (collector, peer)
         cur = table.get(key)
@@ -653,6 +653,10 @@ class Engine:
                         out[key] = [kind, sev, prefix, title, 1, e.ts,
                                     {"key": key, "example_path": e.path, "collector": coll, "peer": peer}]
         # Many hits of the same broad kind -> one summary event instead of one per prefix
+        advice = {"unexpected_prefix": "If these are yours, list them as monitored prefixes or under 'Other address "
+                                       "space you hold' in Settings > Monitoring.",
+                  "asn_in_path": f"Expected if you give these networks transit; otherwise someone is announcing "
+                                 f"paths through AS{self.asn} that don't go through you (a leak or a forged path)."}
         for kind, label in (("unexpected_prefix", f"AS{self.asn} is originating {{n}} unmonitored prefixes"),
                             ("asn_in_path", f"AS{self.asn} appears in the paths of {{n}} other prefixes")):
             keys = [k for k, v in out.items() if v[0] == kind]
@@ -663,9 +667,8 @@ class Engine:
                 out[skey] = [kind, "warning", self.cfg.prefixes[0] if self.cfg.prefixes else pfxs[0],
                              label.format(n=len(pfxs)), sum(r[4] for r in rows), min(r[5] for r in rows),
                              {"key": skey, "prefixes": pfxs[:50],
-                              "note": "Examples: " + ", ".join(pfxs[:10]) + (" ..." if len(pfxs) > 10 else "")
-                                      + ". If these are yours, list them as monitored prefixes or under "
-                                        "'Other address space you hold' in Settings > Monitoring."}]
+                              "note": "Examples: " + ", ".join(pfxs[:10]) + (", and more" if len(pfxs) > 10 else "")
+                                      + ". " + advice[kind]}]
         return out
 
     def know_anomalies(self):
@@ -680,17 +683,21 @@ class Engine:
         out = {}
         if self.historical or not self.cfg.expected_upstreams:
             return out
-        for p in self.mons:
+        for p, m in self.mons.items():
             ups = {}
             for e in self.rib.get(p, {}).values():
                 if e.path and e.path[-1] == self.asn:
                     u = paths.upstream(e.path)
                     ups[u] = ups.get(u, 0) + 1
-            if not ups:
-                continue  # prefix not visible at all - that's an outage, not a missing upstream
+            # The prefix not seen at all, or in an outage (or the start of one): that's alerted on its own, so no
+            # missing upstream opens then. One already open stays open until the upstream carries it again: neither
+            # that nor an upstream-down event (which says more) means it's back.
+            down = not ups or m.state != "ok" or m.dip_start is not None
             for u in self.cfg.expected_upstreams:
-                if not ups.get(u) and f"ud|{p}|{u}" not in self.anomalies:   # (an upstream-down event says more)
-                    key = f"upstream_missing|{p}|{u}"
+                if ups.get(u):
+                    continue
+                key = f"upstream_missing|{p}|{u}"
+                if key in self.anomalies or not (down or f"ud|{p}|{u}" in self.anomalies):
                     out[key] = ["upstream_missing", "warning", p,
                                 f"Expected upstream AS{u} is not carrying {p}", 0, now, {"key": key, "asn": u}]
         return out
@@ -1280,7 +1287,7 @@ class Engine:
             for s in data.get("initial_state", []):
                 sid = s["source_id"]
                 coll, peer = sid.split("-", 1)
-                if self.relevant(s["target_prefix"], paths.normalize(s["path"])):
+                if self.relevant(s["target_prefix"], paths.normalize(s["path"], self.asn)):
                     self.apply(start, coll, peer, src_asn.get(sid), s["target_prefix"], "A", s["path"],
                                s.get("community"), source="bgplay-init")
             self.status["seeding"] = False
@@ -1307,7 +1314,7 @@ class Engine:
             sid = a["source_id"]
             coll, peer = sid.split("-", 1)
             path = a.get("path") if ev["type"] == "A" else None
-            if not self.relevant(a["target_prefix"], paths.normalize(path) if path else None) \
+            if not self.relevant(a["target_prefix"], paths.normalize(path, self.asn) if path else None) \
                     and a["target_prefix"] not in self.rib:
                 continue
             self.apply(ts, coll, peer, src_asn.get(sid), a["target_prefix"], ev["type"], path,

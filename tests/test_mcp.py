@@ -172,7 +172,7 @@ def test_events_filters_and_time_windows(on, client, token):
 
 
 def test_one_event_with_its_report(on, web, client, token, monkeypatch):
-    async def no_lookups(sourceapp, asns):   # the report asks RIPEstat about the upstreams' neighbours: not here
+    async def no_lookups(sourceapp, asns, timeout=None):   # the report asks RIPEstat about the upstreams' neighbours: not here
         return {}
     monkeypatch.setattr(web.tree, "upstream_neighbors", no_lookups)
     h = bearer(token)

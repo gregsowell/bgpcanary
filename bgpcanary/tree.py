@@ -100,25 +100,29 @@ def remember_neighbors(conn, u, shown, at):
     conn.commit()
 
 
-async def upstream_neighbors(sourceapp, upstreams):
+async def upstream_neighbors(sourceapp, upstreams, timeout=None):
     """{upstream: [(asn, power)]} - each upstream's own transits/peers (left neighbours), cached 6 h. Each fetch is
-    also recorded in the neighbour history (see gone_neighbors)."""
-    out = {}
-    for u in upstreams:
-        hit = _NBR.get(u)
-        if not hit or time.time() - hit[0] > 6 * 3600:
-            try:
-                d = await ripe.stat("asn-neighbours", sourceapp, resource=f"AS{u}")
-                lst = _left(d)
-                hit = (time.time(), top_neighbors(lst, key=lambda x: x[0]), {a for a, _ in lst})
-                _NBR[u] = hit
-                if HISTORY is not None and lst:
-                    remember_neighbors(HISTORY, u, hit[1], _day(d.get("query_endtime"), time.time()))
-            except Exception as ex:
-                log.warning("asn-neighbours AS%s: %s", u, ex)
-                hit = hit or (0, [], set())
-        out[u] = hit[1]
-    return out
+    also recorded in the neighbour history (see gone_neighbors).
+    `timeout`: wait this long at most for RIPEstat (seconds), then go on with what's cached, an older answer or none:
+    an alert's pictures don't hold up the alert. RIPEstat can take minutes to answer, and the upstreams were asked
+    one after another."""
+    async def fetch(u):
+        try:
+            d = await ripe.stat("asn-neighbours", sourceapp, resource=f"AS{u}")
+            lst = _left(d)
+            _NBR[u] = (time.time(), top_neighbors(lst, key=lambda x: x[0]), {a for a, _ in lst})
+            if HISTORY is not None and lst:
+                remember_neighbors(HISTORY, u, _NBR[u][1], _day(d.get("query_endtime"), time.time()))
+        except Exception as ex:
+            log.warning("asn-neighbours AS%s: %s", u, ex)
+    stale = [u for u in upstreams if not _NBR.get(u) or time.time() - _NBR[u][0] > 6 * 3600]
+    if stale:
+        try:
+            await asyncio.wait_for(asyncio.gather(*(fetch(u) for u in stale)), timeout)
+        except asyncio.TimeoutError:
+            log.warning("asn-neighbours: RIPEstat didn't answer within %s s; going on without %s", timeout,
+                        ", ".join(f"AS{u}" for u in stale if u not in _NBR or time.time() - _NBR[u][0] > 6 * 3600))
+    return {u: (_NBR.get(u) or (0, [], set()))[1] for u in upstreams}
 
 
 async def backfill_neighbors(sourceapp, u, days=(30, 21, 14, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1)):
@@ -506,6 +510,9 @@ def _monitored_parent(cfg, prefix):
     return max(cands)[1] if cands else None
 
 
+ALERT_NEIGHBOURS_WAIT = 20   # an alert's pictures wait this long for RIPEstat's neighbours of the upstreams (s)
+
+
 async def event_images(cfg, sourceapp, ev, phase, now=None, peering=None):
     """[(cid, png_bytes, caption)] for an alert email, or [] if the event has no tree to show.
     `peering`: peering.Peering, so peers go on the tree's "Exchanges" branch."""
@@ -533,16 +540,16 @@ async def event_images(cfg, sourceapp, ev, phase, now=None, peering=None):
             moments.append(("now", now, "Now (when this alert was sent)"))
     finally:
         conn.close()
-    return await pictures(cfg, sourceapp, prefix, moments, peering=peering)
+    return await pictures(cfg, sourceapp, prefix, moments, peering=peering, wait=ALERT_NEIGHBOURS_WAIT)
 
 
 async def pictures(cfg, sourceapp, prefix, moments, peering=None, utc=False, ref="before the event",
-                   first="healthy reference"):
+                   first="healthy reference", wait=None):
     """[(cid, png_bytes, caption)]: the tree for `prefix` at each of `moments` ([(key, ts, label)]), its colours
     compared with the first moment's. The alert emails picture an event before it and now, or before, at its worst
     and recovered (event_images); the evidence PDF before it, at its peak and where it stands now.
     `utc`: times in UTC rather than the server's own time zone; `ref`: what the first moment is, in the others'
-    subtitles; `first`: the first picture's own subtitle."""
+    subtitles; `first`: the first picture's own subtitle; `wait`: upstream_neighbors' timeout."""
     conn = db.connect(cfg.db_path)
     try:
         states = {k: await asyncio.to_thread(state_paths, conn, prefix, ts) for k, ts, _ in moments}
@@ -553,7 +560,7 @@ async def pictures(cfg, sourceapp, prefix, moments, peering=None, utc=False, ref
         states = {k: group_peers(v, cfg.asn, group) for k, v in states.items()}
         (k0, t_ref, _l0) = moments[0]
         base = states[k0]
-        nbrs = await upstream_neighbors(sourceapp, sorted(ups))
+        nbrs = await upstream_neighbors(sourceapp, sorted(ups), timeout=wait)
         gone = {u: gone_neighbors(conn, u) for u in ups}
         asns = {a for paths in states.values() for p in paths for a in p[-6:] if isinstance(a, int)} | ups | \
                {n for lst in nbrs.values() for n, _ in lst} | {n for lst in gone.values() for n, _ in lst}

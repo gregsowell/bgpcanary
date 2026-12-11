@@ -21,8 +21,8 @@ from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import (REPO, __version__, alerts, atlas, auth, charts, config, db, evidence, evidence_pdf, pathfinder, paths,
-               peering, registry, ripe, tracer, transit, tree, updates, watch)
+from . import (REPO, __version__, alerts, atlas, auth, charts, config, db, evidence, evidence_pdf, maintenance,
+               pathfinder, paths, peering, registry, ripe, tracer, transit, tree, updates, watch)
 from .changes import DIRECT, burst_text, bursts_of, chain_key, path_changes
 from .service import Service
 
@@ -413,6 +413,7 @@ def render(request, name, **ctx):
                update=updates.state(svc.aconn) if role == "admin" else None,
                loading=loading() if request.session.get("user") else None,
                health=svc.health.state() if request.session.get("user") else None,
+               maint=maintenance.current(svc.aconn) if request.session.get("user") else None,
                outage=bool(request.session.get("user")) and any(m.state == "down" for m in svc.engine.mons.values()))
     return templates.TemplateResponse(request, name, ctx)
 
@@ -907,8 +908,11 @@ async def event_page(request: Request, eid: int, msg: str = "", err: int = 0):
     nb = event_neighbour(ev)
     nb_info = neighbour_info(conn, nb) if nb else None
     kf = known_panel(conn, ev)
+    in_maint = maintenance.covering(conn, ev["start_ts"])
+    waiting = conn.execute("SELECT * FROM alert_queue WHERE event_id=? ORDER BY created", (eid,)).fetchall()
     conn.close()
     return render(request, "event.html", ev=ev, raw=raw, probes=probes, snaps=snaps, alerts=alerts_sent,
+                  in_maint=in_maint, waiting=waiting,
                   win_start=win_start, win_end=win_end, atlas_msms=atlas_msms,
                   atlas_target=base["target"] if base else None, evd=ev_data, compare_all=",".join(svc.atlas.targets()),
                   nb=nb_info, kf=kf, back=f"/events/{eid}", msg=msg, err=err, shown_prefix=shown,
@@ -1768,7 +1772,42 @@ async def settings_page(request: Request, msg: str = "", err: int = 0):
                   alert_types_total=len(config.ALERT_TYPES),
                   n_admins=sum(1 for u in auth.list_users(svc.aconn) if u["role"] == "admin"),
                   n_viewers=sum(1 for u in auth.list_users(svc.aconn) if u["role"] == "viewer"),
-                  n_tokens=len(auth.list_tokens(svc.aconn, me)), mcp_on=mcp.enabled(svc.aconn))
+                  n_tokens=len(auth.list_tokens(svc.aconn, me)), mcp_on=mcp.enabled(svc.aconn),
+                  maint_past=[w for w in maintenance.windows(svc.aconn) if w["until"] <= time.time()][-5:][::-1],
+                  maint_presets=maintenance.PRESETS, maint_max=maintenance.MAX_MINUTES)
+
+
+@app.post("/maintenance")
+async def maintenance_action(request: Request, action: str = Form(...), minutes: str = Form(""),
+                             custom: str = Form(""), note: str = Form(""), back: str = Form("")):
+    """Start, extend or end maintenance mode (maintenance.py). From the Settings page, or the banner's buttons on any
+    page (`back`: that page, to go back to)."""
+    who = admin(request)
+    err = False
+    try:
+        if action == "start":
+            w = maintenance.start(svc.aconn, custom.strip() or minutes, who, note)
+            mins = round((w["until"] - w["since"]) / 60)
+            log.info("user %s started maintenance for %d min%s", who, mins, f" ({w['note']})" if w["note"] else "")
+            msg = f"Maintenance is on for {mins} minutes: alerts wait until it ends."
+        elif action == "extend":
+            w = maintenance.extend(svc.aconn, minutes, who)
+            log.info("user %s extended maintenance to %s", who, time.strftime("%Y-%m-%d %H:%M:%S %Z",
+                                                                             time.localtime(w["until"])))
+            msg = f"Maintenance extended: {round((w['until'] - time.time()) / 60)} minutes left."
+        elif action == "end":
+            w = maintenance.end(svc.aconn, who)
+            if w:
+                log.info("user %s ended maintenance", who)
+            msg = ("Maintenance ended. Any alerts it held go out within a minute." if w else
+                   "Maintenance wasn't on.")
+        else:
+            raise ValueError("Unknown action.")
+    except ValueError as ex:
+        msg, err = str(ex), True
+    if back.startswith("/") and not back.startswith(("//", "/\\")) and not err:   # (only ever a page on this site)
+        return RedirectResponse(back, status_code=303)
+    return RedirectResponse(f"/settings?msg={quote(msg)}{'&err=1' if err else ''}#maintenance", status_code=303)
 
 
 @app.get("/registry", response_class=HTMLResponse)
@@ -2006,9 +2045,17 @@ async def favicon():
 
 @app.get("/healthz")
 async def healthz():
-    """Unauthenticated liveness check (used by the restart page and by external monitoring)."""
-    return {"ok": True, "version": __version__, "started": STARTED, "phase": svc.engine.status.get("phase"),
-            "configured": cfg.configured}
+    """Unauthenticated liveness check (used by the restart page and by external monitoring).
+    "ok" says the app answers. "ris_live" says whether its live data is flowing: "connected", "disconnected", or
+    "starting" (before its first connection), for a monitor that should go red when bgpcanary goes blind, not only
+    when it's down. "ris_heard_s": seconds since its last message arrived (null before the first one), which can be
+    hours on a connection that's fine: the stream carries only what concerns your prefixes."""
+    st = svc.engine.status
+    heard = st.get("last_msg")
+    return {"ok": True, "version": __version__, "started": STARTED, "phase": st.get("phase"),
+            "configured": cfg.configured,
+            "ris_live": "connected" if st.get("ws_connected") else "disconnected" if svc.live_since else "starting",
+            "ris_heard_s": None if not heard else max(0, int(time.time() - heard))}
 
 
 # ---------------------------------------------------------------------- about & updates

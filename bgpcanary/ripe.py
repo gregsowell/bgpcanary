@@ -21,12 +21,32 @@ UA = {"User-Agent": "bgpcanary (open-source BGP visibility monitor; RIPEstat/RIS
 LAG_MAX = 900
 
 
+_client = None   # (event loop, httpx.AsyncClient): RIPEstat calls share one client, and its connections, per loop
+
+
+def _stat_client():
+    """The shared RIPEstat client for the running event loop. A client's connections belong to the loop that made
+    them, and a script or a test may run several loops one after another: each gets its own."""
+    global _client
+    loop = asyncio.get_running_loop()
+    if _client is None or _client[0] is not loop or _client[1].is_closed:
+        _client = (loop, httpx.AsyncClient(timeout=120, headers=UA, limits=httpx.Limits(keepalive_expiry=30)))
+    return _client[1]
+
+
+async def aclose():
+    """Close the shared RIPEstat client (at shutdown)."""
+    global _client
+    held, _client = _client, None
+    if held and held[0] is asyncio.get_running_loop():
+        await held[1].aclose()
+
+
 async def stat(call, sourceapp, **params):
     params["sourceapp"] = sourceapp
-    async with httpx.AsyncClient(timeout=120, headers=UA) as c:
-        r = await c.get(f"{STAT}/{call}/data.json", params=params)
-        r.raise_for_status()
-        return r.json()["data"]
+    r = await _stat_client().get(f"{STAT}/{call}/data.json", params=params)
+    r.raise_for_status()
+    return r.json()["data"]
 
 
 async def looking_glass(prefix, sourceapp):
@@ -57,6 +77,7 @@ class RisLive:
         self.client = f"bgpcanary-as{engine.asn}"
         # the current connection: when it came up, when its last message arrived, and the newest time any carried
         self.up = self.heard = self.newest = None
+        self.tasks = set()   # on_connect runs: held here, as the event loop only keeps weak references to tasks
 
     def down_since(self):
         """From when updates may be missing, asked when the stream drops: the start of the gap the service fills from
@@ -94,7 +115,9 @@ class RisLive:
                     self.newest = None
                     log.info("RIS Live connected")
                     backoff = 2
-                    asyncio.create_task(self.on_connect())
+                    t = asyncio.create_task(self.on_connect())
+                    self.tasks.add(t)
+                    t.add_done_callback(self.tasks.discard)
                     async for raw in ws:
                         msg = json.loads(raw)
                         if msg.get("type") == "ris_message":
@@ -136,7 +159,7 @@ class RisLive:
         if d.get("type") != "UPDATE":
             return
         path = d.get("path") or []
-        norm = paths.normalize(path)
+        norm = paths.normalize(path, eng.asn)
         comm = d.get("community")
         for ann in d.get("announcements", []):
             for pfx in ann.get("prefixes", []):

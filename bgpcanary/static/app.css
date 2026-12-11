@@ -87,6 +87,9 @@ form.inline { display: inline-flex; gap: 8px; align-items: center; flex-wrap: wr
   border-radius: 8px; background: var(--warn-bg); font-size: 14px; }
 .loading-banner .bar { margin: 8px 0; max-width: 640px; }
 .loading-banner.lb-info { border-left-color: var(--info); background: var(--info-bg); }
+.maint-banner { display: flex; gap: 8px 16px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.maint-presets { display: flex; gap: 6px 12px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
+.maint-presets label { display: inline-flex; gap: 4px; align-items: center; }
 .peer-group { font-size: 14px; margin-top: 2px; }
 .peer-group summary { cursor: pointer; }
 .peer-group > div { font-size: 12px; margin: 4px 0 2px 4px; }

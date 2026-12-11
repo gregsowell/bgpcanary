@@ -41,7 +41,10 @@ networks.
   - **an upstream going down**: one of your upstreams losing almost all of its paths while you stay up through the others, with what changed behind it (which of its own upstreams stopped carrying you, which of its transits don't carry your prefix, whether its own network is still reachable);
   - **a transit lost behind an upstream**: a network behind one of your upstreams that stops carrying you on from it, such as your upstream losing one of its own providers, even when the internet finds another way in at once and nothing else shows it (on by default, and can be switched off);
   - **upstream shifts**: a large share of the internet switching providers within minutes, such as a session flap, naming the network behind your upstreams whose way to you changed;
-  - **reachability loss**: RIPE Atlas probes can't reach your addresses, even when BGP looks fine.
+  - **reachability loss**: RIPE Atlas probes can't reach your addresses, even when BGP looks fine;
+  - **RIS Live stopped**: bgpcanary cut off from its live routing data for an hour (you choose how long), so you know when it's half blind.
+
+  A channel that fails is tried again for about an hour, and an alert that a restart cut off goes out at the next start. **Maintenance mode** holds the alerts while you work on your network, for a set time, so it can't be left on: when it ends, what's still wrong is sent and what came and went isn't.
 - **Background checks:**
   - transits that carry your upstream's routes but not yours, usually a prefix-filter problem (one you already know about is a click to stop reporting);
   - IRR route objects, as-sets, RPKI/ROA validity, and simulated upstream filters, with a change log.

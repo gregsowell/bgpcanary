@@ -55,6 +55,20 @@ function hideSupport() {
 }
 </script>
 <main class="wrap">
+{% if maint %}
+{# maintenance mode (maintenance.py): everything is recorded, alerts wait until it ends #}
+<div class="loading-banner maint-banner" id="maint-banner">
+  <div><strong>Maintenance mode</strong> until <time data-ts="{{ maint.until }}"></time>
+    ({{ ((maint.left + 59) // 60)|int }} min left), started by {{ maint.by }}{% if maint.note %}: {{ maint.note }}{% endif %}.
+    Events are recorded as usual; alerts wait until it ends. <a href="/settings#maintenance">More</a></div>
+  {% if is_admin %}<form method="post" action="/maintenance" class="inline">
+    <input type="hidden" name="back" value="{{ request.url.path }}{% if request.url.query %}?{{ request.url.query }}{% endif %}">
+    <input type="hidden" name="minutes" value="30">
+    <button type="submit" name="action" value="extend">+30 min</button>
+    <button type="submit" name="action" value="end">End now</button>
+  </form>{% endif %}
+</div>
+{% endif %}
 {% if loading %}
 {# not live yet (first start, restart) or a new prefix's history loading: app.js keeps it up to date, and reloads
    the dashboard once bgpcanary is live #}

@@ -4,7 +4,8 @@ What the installer and systemd do for a server install, this does inside the con
 - first start: creates the config file next to the database, with a random secret key, and the initial 'admin'
   account (its password goes to <data>/initial-admin-password until it's changed, and to the container log
   unless BGPCANARY_HIDE_INITIAL_PASSWORD=1);
-- before a new version first runs: backs up the database into <data>/backups (the newest 3 are kept);
+- before a new version first runs: backs up the database into <data>/backups (the newest 3 are kept). If that fails,
+  it stops there with the database untouched (the previous image still runs on it), unless BGPCANARY_SKIP_BACKUP=1;
 - runs the web app (uvicorn, one process). Settings that need a restart restart it in place, so the container
   keeps running whatever its restart policy is.
 
@@ -16,6 +17,7 @@ Environment (all optional; see docs/DOCKER.md):
                              (default: the private networks; this machine itself always is)
   BGPCANARY_INSECURE_COOKIES=1  allow signing in over plain HTTP (for a quick test without a proxy)
   BGPCANARY_HIDE_INITIAL_PASSWORD=1  keep the initial admin password out of the log (it says where it is instead)
+  BGPCANARY_SKIP_BACKUP=1    start a new version even when the database couldn't be backed up before it
 """
 import ipaddress
 import json
@@ -113,9 +115,16 @@ def make_config(path):
     log.info("created %s", path)
 
 
+def _skip_backup():
+    return os.environ.get("BGPCANARY_SKIP_BACKUP", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def backup_before_upgrade(db_path):
     """The first time a version runs on an existing database, copy the database (before it's migrated) into
-    <data>/backups: running the previous image with that copy undoes an update. The newest 3 are kept."""
+    <data>/backups: running the previous image with that copy undoes an update. The newest 3 are kept.
+    No copy, no update: it stops before the database is touched (as the server install's updater does), so the
+    previous image still runs on it, unless BGPCANARY_SKIP_BACKUP=1 says to go on without one. It used to log the
+    failure and migrate anyway, which left an update that couldn't be undone."""
     d = os.path.dirname(db_path)
     marker = os.path.join(d, ".bgpcanary-version")
     try:
@@ -137,18 +146,24 @@ def backup_before_upgrade(db_path):
                 dst.close()
                 src.close()
             os.replace(out + ".part", out)
-        except Exception as ex:   # no backup: say so, and try again next start (the marker isn't written)
-            log.error("couldn't back up the database before starting %s: %s", __version__, ex)
+        except Exception as ex:
             try:
                 os.unlink(out + ".part")
             except OSError:
                 pass
-            return
-        log.info("backed up the database to %s", out)
-        old = sorted((os.path.join(bk, n) for n in os.listdir(bk) if n.startswith("before-") and n.endswith(".db")),
-                     key=os.path.getmtime, reverse=True)
-        for p in old[KEEP_BACKUPS:]:
-            os.unlink(p)
+            if not _skip_backup():   # (the marker isn't written: the next start tries again)
+                _fail(f"couldn't back up the database before starting {__version__}: {ex}. Nothing was changed: the "
+                      f"database is as the version before left it, and that version's image still runs on it. Make "
+                      f"room (or fix the permissions of {bk}) and start the container again, or set "
+                      f"BGPCANARY_SKIP_BACKUP=1 to start {__version__} without a backup.")
+            log.warning("couldn't back up the database before starting %s: %s. Starting without a backup "
+                        "(BGPCANARY_SKIP_BACKUP): this update can't be undone with the previous image.", __version__, ex)
+        else:
+            log.info("backed up the database to %s", out)
+            old = sorted((os.path.join(bk, n) for n in os.listdir(bk) if n.startswith("before-") and n.endswith(".db")),
+                         key=os.path.getmtime, reverse=True)
+            for p in old[KEEP_BACKUPS:]:
+                os.unlink(p)
     tmp = marker + ".new"
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(__version__ + "\n")

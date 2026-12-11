@@ -1,19 +1,23 @@
 """AS path helpers."""
 
 
-def normalize(path) -> list:
-    """Return a flat list of ints with prepends and AS_SETs collapsed."""
+def normalize(path, prefer=None) -> list:
+    """Return a flat list of ints with prepends and AS_SETs collapsed.
+    An AS_SET (an aggregate's unordered set of networks: a list in RIS Live and BGPlay, "{a,b}" in text) becomes one
+    of its members: `prefer` (your own ASN) when it's among them, else the lowest, whichever way the set came. Taking
+    the first member of a text set and the lowest of a list made one route read two ways, and a set at the end of a
+    path that held your ASN could read as another origin: a hijack that wasn't."""
     out = []
     for hop in path or []:
         if isinstance(hop, (list, tuple)):  # AS_SET from RIS Live
-            hop = min(hop) if hop else None
+            members = [int(x) for x in hop if str(x).isdigit()]
         elif isinstance(hop, str):
-            hop = hop.strip("{}").split(",")[0]
-            if not hop.isdigit():
-                continue
-        if hop is None:
+            members = [int(x) for x in hop.strip("{}").split(",") if x.strip().isdigit()]
+        else:
+            members = [int(hop)]
+        if not members:
             continue
-        hop = int(hop)
+        hop = prefer if prefer in members else min(members)
         if not out or out[-1] != hop:
             out.append(hop)
     return out

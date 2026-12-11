@@ -62,6 +62,7 @@ class Config:
     peer_leak_pct: float
     baseline_hours: int
     reconcile_minutes: int
+    ris_live_alert_minutes: int   # the "RIS Live stopped" warning, once cut off from RIS Live this long
     stale_days: int
     backfill_days: int
     transit_filter_check: bool
@@ -140,14 +141,14 @@ def normalize_prefix(p: str) -> str:
     return str(plain_prefix(p))
 
 
-def _valid_prefixes(items, what):
+def _valid_prefixes(items, what, where="saved settings"):
     """Saved settings: keep the valid entries and log the rest (a bad saved value mustn't stop the service)."""
     out = []
     for x in items:
         try:
             out.append(normalize_prefix(x))
         except ValueError:
-            logging.getLogger("bgpcanary.config").warning("ignoring invalid %s in saved settings: %r", what, str(x)[:60])
+            logging.getLogger("bgpcanary.config").warning("ignoring invalid %s in %s: %r", what, where, str(x)[:60])
     return out
 
 
@@ -273,6 +274,14 @@ TUNING = [
     ("reconcile_minutes", "Data sources", "Looking-glass resync every (minutes)", "int",
      {"min": 1, "max": 120, "help": "When the stream is quiet, re-check state against the RIPEstat looking "
                                     "glass."}),
+    ("ris_live_alert_minutes", "Data sources", "Alert when cut off from RIS Live for (minutes)", "int",
+     {"min": 10, "max": 1440, "help": "RIPE's RIS Live stream is how route changes are seen as they happen. It drops "
+                                      "now and then, and bgpcanary reconnects within minutes. When it has been cut "
+                                      "off from it this long (it can't reconnect, or isn't back in sync), a 'RIS Live "
+                                      "stopped' warning opens, and it clears once it's back. Meanwhile the looking "
+                                      "glass is checked every few minutes, and what was missed is filled in from "
+                                      "RIPEstat's history afterwards. It's on the Events page either way; whether it "
+                                      "sends an alert is up to its alert type (Alert channels › What to alert on)."}),
     ("stale_days", "Data sources", "Drop routes not refreshed for (days)", "int",
      {"min": 0, "max": 365, "help": "A RIS peer's route that hasn't been updated for this long AND isn't confirmed by "
                                     "the RIPEstat looking glass is treated as stale (a missed withdrawal or a 'zombie' "
@@ -450,6 +459,10 @@ ALERT_TYPES = [
              "best (or dropped, if none sees enough). A warning instead when one hasn't answered this server for days "
              "but Route Views still gets data from it, or none of them has: something is blocking the connection.",
      "tuning": ["rv_replace_dead", "rv_replace_days"]},
+    {"kind": "ris_live", "group": "Background checks", "name": "RIS Live stopped", "sev": ("warning",),
+     "desc": "bgpcanary has been cut off from RIPE's RIS Live stream, its live view of your routes, for the time set "
+             "below: it can't reconnect, or isn't back in sync. Clears once it's back.",
+     "tuning": ["ris_live_alert_minutes"]},
     {"kind": "registry", "group": "Background checks", "name": "Registry problem", "sev": ("info", "warning", "critical"),
      "check": "registry", "desc": "IRR route objects or RPKI problems for your space (missing, conflicting, invalid).",
      "tuning": ["registry_minutes"]},
@@ -682,6 +695,7 @@ def _load(path):
         peer_leak_pct=float(det.get("peer_leak_pct", 10)),
         baseline_hours=int(det.get("baseline_hours", 24)),
         reconcile_minutes=int(det.get("reconcile_minutes", 5)),
+        ris_live_alert_minutes=int(det.get("ris_live_alert_minutes", 60)),
         stale_days=int(det.get("stale_days", 14)),
         backfill_days=int(det.get("backfill_days", 90)),
         transit_filter_check=bool(det.get("transit_filter_check", True)),
@@ -691,7 +705,7 @@ def _load(path):
         transit_filter_ignore=_known_from_file(det.get("transit_filter_ignore", [])),
         registry_watch=bool(det.get("registry_watch", True)),
         registry_minutes=int(det.get("registry_minutes", 60)),
-        covering_ignore=list(det.get("covering_ignore", [])),
+        covering_ignore=_valid_prefixes(det.get("covering_ignore", []), "covering prefix to ignore", "the config file"),
         covering_min_length=int(det.get("covering_min_length", 8)),
         control_prefixes=[normalize_prefix(x) for x in det.get("control_prefixes", CONTROL_DEFAULT)],
         raw_retention_days=int(raw.get("storage", {}).get("raw_retention_days", 365)),

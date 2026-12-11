@@ -112,7 +112,7 @@ def test_alert_pictures_with_an_upstream_down_for_hours(monkeypatch, tmp_path, p
     monkeypatch.setattr(tree, "state_paths",
                         lambda conn, prefix, ts: via(10 if ts < start else 3, 65001, 64510, U1))
 
-    async def neighbours(sourceapp, ups):
+    async def neighbours(sourceapp, ups, timeout=None):
         assert sorted(ups) == [U1, U2]   # both configured upstreams, though AS64497 is on no path
         return {U1: [(64510, 0)], U2: [(64511, 0)]}
     monkeypatch.setattr(tree, "upstream_neighbors", neighbours)

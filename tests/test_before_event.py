@@ -125,7 +125,7 @@ def test_the_alert_email_pictures_the_moment_before_the_changes(conn, monkeypatc
     asked = []
     monkeypatch.setattr(tree, "state_paths", lambda c, prefix, ts: asked.append(ts) or [[65010, 64510, 64496, 64500]])
 
-    async def neighbours(sourceapp, ups):
+    async def neighbours(sourceapp, ups, timeout=None):
         return {}
     monkeypatch.setattr(tree, "upstream_neighbors", neighbours)
     ev = {"kind": "transit_lost", "prefix": P1, "start_ts": S, "end_ts": None}

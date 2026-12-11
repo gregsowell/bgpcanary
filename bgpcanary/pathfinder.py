@@ -232,6 +232,9 @@ async def rv_paths(svc, prefix):
         except Exception as ex:
             svc._rv_failed(srv, ex)
             return {"server": srv, "paths": [], "error": str(ex) or type(ex).__name__}
+        if len(_rv) >= 500:   # bounded: drop the oldest answers
+            for k in sorted(_rv, key=lambda k: _rv[k][0])[:100]:
+                _rv.pop(k, None)
         _rv[(srv, prefix)] = (time.time(), plist)
         return {"server": srv, "paths": plist, "error": None}
     res = list(await asyncio.gather(*(one(s) for s in svc.cfg.rv_servers)))

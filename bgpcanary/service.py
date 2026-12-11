@@ -8,8 +8,8 @@ import os
 import shutil
 import time
 
-from . import (alerts, atlas, collectors, config, db, pathfinder, paths, registry, ripe, routeviews, sanity, transit,
-               tree, updates, watch)
+from . import (alerts, atlas, collectors, config, db, maintenance, pathfinder, paths, registry, ripe, routeviews,
+               sanity, transit, tree, updates, watch)
 from .engine import Engine, _parse_ts as ripe_ts, close_open, for_gap
 from .peering import Peering
 
@@ -20,6 +20,12 @@ BURST_KINDS = ("outage", "upstream_missing", "origin_hijack", "more_specific", "
 # events about routes going missing: what RIPE's data going missing looks like too
 ABSENCE_KINDS = ("blip", "upstream_missing", "upstream_shift", "upstream_down", "exchange_loss", "transit_lost")
 UNHEARD_KV = "ris_unheard_since"   # Service.unheard_since, for the start after a stop that came while RIS Live was down
+ALERT_PHASES = ("open", "escalate", "close")   # the phases that may send an alert
+RETRY_MINUTES = (2, 5, 15, 30)   # a channel an alert failed on is tried again after these (52 minutes in all)
+RESUME_HOURS = 6        # an alert a stop cut off is sent at the next start, unless it's older than this
+PICTURES_WAIT = 60      # an alert email goes without its tree pictures if they take longer than this (seconds)
+QUEUE_SECONDS = 20      # how often the alert queue is looked at (retries due; maintenance over)
+RIS_CHECK_SECONDS = 30  # how often the RIS Live alert looks at the stream
 
 
 class Service:
@@ -63,6 +69,9 @@ class Service:
         self.unheard_since = None
         self.ris_drops = 0           # RIS Live's drops and failed attempts so far (a sync sees if one came during it)
         self.ws_down_since = None    # since when RIS Live has been down, once it had synced (the data sources panel)
+        self.ris_alert = None        # the open "RIS Live stopped" event: (id, when it was opened or found open)
+        self.bg = set()              # tasks started by _spawn, held until they're done
+        self.cut_off = []            # alert_queue rows a stop left undecided: sent at the start (_resume_cut_off)
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self):
@@ -71,6 +80,9 @@ class Service:
             self.engine.status["phase"] = "setup required"
             log.warning("no ASN/prefixes configured yet - open the web UI to finish setup")
             return
+        self.cut_off = self._cut_off_alerts()   # (read before anything can happen)
+        self.tasks.append(asyncio.create_task(self._alert_loop()))
+        self.tasks.append(asyncio.create_task(self._ris_live_loop()))
         self.tasks.append(asyncio.create_task(self._main()))
         self.tasks.append(asyncio.create_task(self._rv_loop()))
         self.tasks.append(asyncio.create_task(self._probe_loop()))
@@ -82,10 +94,25 @@ class Service:
         self.tasks.append(asyncio.create_task(watch.loop(self)))
 
     async def stop(self):
-        for t in self.tasks:
+        tasks = self.tasks + list(self.bg)   # (an alert being decided stays in alert_queue for the next start)
+        for t in tasks:
             t.cancel()
-        await asyncio.gather(*self.tasks, return_exceptions=True)
+        await asyncio.gather(*tasks, return_exceptions=True)
         self.conn.commit()
+        await ripe.aclose()
+
+    def _spawn(self, coro, what):
+        """Run `coro` in a task that's held until it's done (the event loop holds tasks only weakly: one nothing else
+        holds can be garbage-collected before it finishes) and whose failure is logged."""
+        t = asyncio.get_running_loop().create_task(coro)
+        self.bg.add(t)
+
+        def done(t):
+            self.bg.discard(t)
+            if not t.cancelled() and t.exception() is not None:
+                log.error("%s failed", what, exc_info=t.exception())
+        t.add_done_callback(done)
+        return t
 
     async def _main(self):
         eng, B = self.engine, self.cfg.bucket_seconds
@@ -470,7 +497,8 @@ class Service:
             for s in d.get("initial_state", []):
                 coll, peer = s["source_id"].split("-", 1)
                 rows.append((start, "bgplay-init", paths.collector_name(coll), peer, asn_of.get(s["source_id"]),
-                             s["target_prefix"], "A", " ".join(map(str, paths.normalize(s["path"]))), None))
+                             s["target_prefix"], "A", " ".join(map(str, paths.normalize(s["path"], self.cfg.asn))),
+                             None))
             self.conn.executemany("INSERT INTO updates(ts,source,collector,peer,peer_asn,prefix,kind,path,"
                                   "communities) VALUES(?,?,?,?,?,?,?,?,?)", rows)
             log.info("stored %d initial RIB rows at %s", len(rows), time.strftime("%Y-%m-%d %H:%M", time.gmtime(start)))
@@ -691,12 +719,30 @@ class Service:
 
     # ------------------------------------------------------------------ events
     def _on_event(self, eid, phase):
-        asyncio.get_running_loop().create_task(self._handle_event(eid, phase))
+        if phase in ALERT_PHASES:   # (noted at once: if a stop comes before its alert is dealt with, the next start sends it)
+            self.aconn.execute("INSERT OR REPLACE INTO alert_queue(event_id, phase, created, state) "
+                               "VALUES(?,?,?,'deciding')", (eid, phase, time.time()))
+            self.aconn.commit()
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:   # (the live engine reports events on the event loop: only a test drives it otherwise)
+            log.warning("event %s (%s) reported outside the event loop: its alert waits for the next start", eid, phase)
+            return
+        self._spawn(self._handle_event(eid, phase), f"event {eid} ({phase})")
 
-    async def _handle_event(self, eid, phase):
-        ev = dict(self.aconn.execute("SELECT * FROM events WHERE id=?", (eid,)).fetchone())
+    async def _handle_event(self, eid, phase, resumed=False):
+        """An event opened, escalated or closed: what's checked before its alert (an outage against Route Views, an
+        upstream down against its own prefixes), its alert (_decide), and the measurements it triggers.
+        `resumed`: an alert a stop cut off, sent at the start without any of that (the moment has passed)."""
+        row = self.aconn.execute("SELECT * FROM events WHERE id=?", (eid,)).fetchone()
+        if row is None:
+            self._unqueue(eid, phase)
+            return
+        ev = dict(row)
         checked = False
-        if phase == "open" and ev["kind"] == "outage" and self.cfg.confirm_outages and not ev.get("historical"):
+        if resumed:
+            pass
+        elif phase == "open" and ev["kind"] == "outage" and self.cfg.confirm_outages and not ev.get("historical"):
             # checked against Route Views etc. before it's alerted (up to ~2 min); its clearing waits for this alert
             self.opening[eid] = asyncio.Event()
             try:
@@ -723,31 +769,204 @@ class Service:
             except asyncio.TimeoutError:
                 pass
             ev = dict(self.aconn.execute("SELECT * FROM events WHERE id=?", (eid,)).fetchone())
-        if phase == "open" and ev["kind"] in ABSENCE_KINDS and not ev.get("historical"):
+        if phase == "open" and ev["kind"] in ABSENCE_KINDS and not ev.get("historical") and not resumed:
             self._mark_doubtful(ev)
         try:
-            # per-type choices decide. An escalation (warning -> critical) is the first alert for "critical only"
-            # subscribers, and news for everyone who was told about the warning.
-            notify = phase in ("open", "escalate", "close") and config.should_notify(self.cfg, ev, phase)
-            if notify:
-                images = []
-                if self.cfg.email.enabled and self.cfg.email.recipients:
-                    try:   # before/now connectivity-tree snapshots for the email
-                        images = await tree.event_images(self.cfg, self.sourceapp, ev, phase, peering=self.peering)
-                    except Exception:
-                        log.exception("tree images for event %s failed; sending without them", eid)
-                await alerts.send(self.cfg, self.aconn, ev, phase, images=images)
-                self.aconn.execute("UPDATE events SET alerted=1 WHERE id=?", (eid,))
-                self.aconn.commit()
+            await self._decide(ev, phase, late=resumed)
         finally:
             if phase == "open" and eid in self.opening:
                 self.opening.pop(eid).set()
+        if resumed:
+            return
         if atlas.enabled(self.aconn) and (ev["kind"] == "outage" and phase in ("open", "close")
                                           or ev["kind"] in ("upstream_shift", "upstream_down") and phase == "open"):
-            asyncio.get_running_loop().create_task(self._atlas_burst(eid, phase, ev["kind"]))
+            self._spawn(self._atlas_burst(eid, phase, ev["kind"]), f"event {eid}: Atlas checks")
         if self.cfg.probe_on_event and phase in ("open", "close") and ev["kind"] in BURST_KINDS:
-            asyncio.get_running_loop().create_task(self._event_burst(eid, ev["kind"], phase, ev.get("prefix"),
-                                                                     snapshot=not checked))
+            self._spawn(self._event_burst(eid, ev["kind"], phase, ev.get("prefix"), snapshot=not checked),
+                        f"event {eid}: Route Views checks")
+
+    # ------------------------------------------------------------------ alerts
+    def _unqueue(self, eid, phase, commit=True):
+        self.aconn.execute("DELETE FROM alert_queue WHERE event_id=? AND phase=?", (eid, phase))
+        if commit:
+            self.aconn.commit()
+
+    async def _decide(self, ev, phase, late=False):
+        """An event's alert for this phase: not wanted, held (maintenance), or sent now. Per-type choices decide. An
+        escalation (warning -> critical) is the first alert for "critical only" subscribers, and news for everyone
+        who was told about the warning. `late`: a stop cut it off, and it's sent at the start."""
+        eid = ev["id"]
+        if phase not in ALERT_PHASES or not config.should_notify(self.cfg, ev, phase):
+            self._unqueue(eid, phase)
+            return
+        if maintenance.active(self.aconn):
+            self.aconn.execute("UPDATE alert_queue SET state='held' WHERE event_id=? AND phase=?", (eid, phase))
+            self.aconn.commit()
+            log.info("event %s: %s alert held for the end of maintenance", eid, phase)
+            return
+        if late:
+            ev["extra"] = {"Delivery": "Late: bgpcanary was restarted before this alert went out"}
+        await self._deliver(ev, phase)
+
+    async def _deliver(self, ev, phase, keys=None, attempts=0):
+        """Send an event's alert (on a retry, to the channels `keys` only), and keep the channels it failed on in
+        alert_queue: they're tried again RETRY_MINUTES later, until the last."""
+        eid = ev["id"]
+        images = []
+        if self.cfg.email.enabled and self.cfg.email.recipients and (keys is None or "email" in keys):
+            try:   # before/now connectivity-tree snapshots for the email (never holding the alert up for long)
+                images = await asyncio.wait_for(tree.event_images(self.cfg, self.sourceapp, ev, phase,
+                                                                  peering=self.peering), PICTURES_WAIT)
+            except asyncio.TimeoutError:
+                log.warning("tree images for event %s took over %s s; sending without them", eid, PICTURES_WAIT)
+            except Exception:
+                log.exception("tree images for event %s failed; sending without them", eid)
+        results = await alerts.send(self.cfg, self.aconn, ev, phase, images=images, keys=keys)
+        if not attempts:
+            self.aconn.execute("UPDATE events SET alerted=1 WHERE id=?", (eid,))
+        failed = [r.key for r in results if not r[1]]
+        attempts += 1
+        if failed and attempts <= len(RETRY_MINUTES):
+            self.aconn.execute(
+                "INSERT INTO alert_queue(event_id, phase, created, state, channels, attempts, next_ts) "
+                "VALUES(?,?,?,'retry',?,?,?) ON CONFLICT(event_id, phase) DO UPDATE SET state='retry', "
+                "channels=excluded.channels, attempts=excluded.attempts, next_ts=excluded.next_ts",
+                (eid, phase, time.time(), json.dumps(failed), attempts, time.time() + RETRY_MINUTES[attempts - 1] * 60))
+            log.info("event %s: %s alert failed on %d channel(s); trying again in %d min", eid, phase, len(failed),
+                     RETRY_MINUTES[attempts - 1])
+        else:
+            if failed:
+                log.error("event %s: %s alert failed on %s %d times; giving up", eid, phase,
+                          ", ".join(r[0] for r in results if not r[1]), attempts)
+            self._unqueue(eid, phase, commit=False)
+        self.aconn.commit()
+
+    async def _alert_loop(self):
+        """Alerts that wait (alert_queue): those a stop cut off, sent once at the start; the retries of channels that
+        failed, when they're due; and what maintenance held, once it's over. Nothing goes out during maintenance."""
+        await self._resume_cut_off(self.cut_off)
+        self.cut_off = []
+        while True:
+            try:
+                await self._alerts_due(time.time())
+            except Exception:
+                log.exception("alert queue failed")
+            await asyncio.sleep(QUEUE_SECONDS)
+
+    def _cut_off_alerts(self):
+        """At the start, before anything has happened: the alerts still 'deciding', which a stop cut off."""
+        return self.aconn.execute("SELECT * FROM alert_queue WHERE state='deciding' ORDER BY created").fetchall()
+
+    async def _resume_cut_off(self, rows):
+        for r in rows:
+            eid, phase = r["event_id"], r["phase"]
+            try:
+                if time.time() - r["created"] > RESUME_HOURS * 3600:
+                    log.info("event %s: its %s alert was cut off by a stop; too old to send now", eid, phase)
+                    self._unqueue(eid, phase)
+                    continue
+                log.info("event %s: sending the %s alert a stop cut off", eid, phase)
+                await self._handle_event(eid, phase, resumed=True)
+            except Exception:
+                log.exception("event %s: the %s alert a stop cut off failed", eid, phase)
+
+    async def _alerts_due(self, now):
+        if maintenance.active(self.aconn, now):
+            return
+        held = self.aconn.execute("SELECT * FROM alert_queue WHERE state='held' ORDER BY created").fetchall()
+        if held:
+            await self._release_held(held)
+        for r in self.aconn.execute("SELECT * FROM alert_queue WHERE state='retry' AND next_ts<=? ORDER BY created",
+                                    (now,)).fetchall():
+            await self._retry(r)
+
+    async def _release_held(self, rows):
+        """Maintenance is over: the alerts it held, as their events stand now. One still going sends its opening
+        alert, or the escalation, if its opening went out before; one alerted before that's over now, its recovery;
+        one that began and ended during maintenance, nothing."""
+        by_event = {}
+        for r in rows:
+            by_event.setdefault(r["event_id"], {})[r["phase"]] = r
+        for eid, held in by_event.items():
+            row = self.aconn.execute("SELECT * FROM events WHERE id=?", (eid,)).fetchone()
+            ev, send = dict(row) if row else None, None
+            if ev and ev["end_ts"] is None:
+                send = "open" if "open" in held else "escalate" if "escalate" in held else None
+            elif ev and "open" not in held and "close" in held:
+                send = "close"
+            for phase in held:
+                if phase != send:
+                    self._unqueue(eid, phase, commit=False)
+            self.aconn.commit()
+            if send is None:
+                log.info("event %s: nothing to send after maintenance (%s held)", eid, ", ".join(held))
+                continue
+            if not config.should_notify(self.cfg, ev, send):   # (alert settings changed meanwhile)
+                self._unqueue(eid, send)
+                continue
+            w = maintenance.covering(self.aconn, held[send]["created"])
+            ev["extra"] = {"Maintenance": "Held during maintenance" + (f": {maintenance.describe(w)}" if w else "")}
+            log.info("event %s: sending the %s alert maintenance held", eid, send)
+            await self._deliver(ev, send)
+
+    async def _retry(self, r):
+        eid, phase = r["event_id"], r["phase"]
+        row = self.aconn.execute("SELECT * FROM events WHERE id=?", (eid,)).fetchone()
+        if row is None or phase != "close" and row["end_ts"] is not None:
+            self._unqueue(eid, phase)   # an opening or escalation that's over: its recovery alert says it all
+            return
+        ev = dict(row)
+        first = time.strftime("%H:%M UTC", time.gmtime(r["created"]))
+        ev["extra"] = {"Delivery": f"Late: the first try ({first}) failed on this channel"}
+        await self._deliver(ev, phase, keys=json.loads(r["channels"] or "null"), attempts=r["attempts"])
+
+    # ------------------------------------------------------------------ RIS Live alert
+    def ris_down_since(self):
+        """Since when bgpcanary has been cut off from RIS Live: disconnected, or connected again but not back in sync
+        yet (the looking glass asked). None while it's up, and before its first connection was tried (a start's
+        history load). Only that: the stream carries only what concerns your prefixes and the control prefixes, so a
+        connection that's up can go hours without a message. Silence isn't a stop."""
+        if self.live_since is None or self.unheard_since is None:
+            return None
+        return max(self.unheard_since, self.live_since)
+
+    def _find_ris_alert(self, now):
+        """At the start: a "RIS Live stopped" event still open from before (it closes once RIS Live is back in sync)."""
+        r = self.aconn.execute("SELECT id FROM events WHERE kind='ris_live' AND end_ts IS NULL "
+                               "ORDER BY id DESC LIMIT 1").fetchone()
+        self.ris_alert = (r["id"], now) if r else None
+
+    async def _ris_live_loop(self):
+        self._find_ris_alert(time.time())
+        while True:
+            await asyncio.sleep(RIS_CHECK_SECONDS)
+            try:
+                self._check_ris_live(time.time())
+            except Exception:
+                log.exception("RIS Live alert check failed")
+
+    def _check_ris_live(self, now):
+        """Open the "RIS Live stopped" event once bgpcanary has been cut off from RIS Live for ris_live_alert_minutes,
+        and close it once it's back in sync (it's recorded whatever the alert settings: they decide whether it's
+        sent). RIS Live drops now and then; bgpcanary reconnects within minutes, so this is for when it can't."""
+        since = self.ris_down_since()
+        if self.ris_alert is None:
+            if since is None or now - since < max(1, self.cfg.ris_live_alert_minutes) * 60:
+                return
+            connected = bool(self.engine.status.get("ws_connected"))
+            state = "it's connected again, but not back in sync yet" if connected else "it can't connect, and keeps trying"
+            note = (f"bgpcanary has been cut off from RIPE's RIS Live stream since "
+                    f"{time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(since))} ({state}). "
+                    f"Until it's back, route changes are seen only through RIPEstat's looking glass, every "
+                    f"{self.cfg.reconcile_minutes} min, and what was missed is filled in from RIPEstat's history once "
+                    f"it's back.")
+            eid = self.engine._new_event("ris_live", "warning", None, since, "RIS Live stopped: no live routing data",
+                                         {"note": note, "connected": connected})
+            if eid is not None:
+                self.ris_alert = (eid, now)
+        elif since is None and self.first_sync.is_set():   # back in sync (this run, not just not tried yet)
+            self.engine._close_event(self.ris_alert[0], now)
+            self.ris_alert = None
 
     async def _explain_upstream_down(self, ev):
         """Before an upstream-down event is alerted: what RIPEstat's looking glass shows of the upstream's own (widest)

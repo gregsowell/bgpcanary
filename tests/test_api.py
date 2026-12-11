@@ -6,8 +6,8 @@ import pytest
 
 from conftest import EVENTS, NOW, P1, P2, bearer, login, new_client
 
-STATUS_KEYS = {"version", "phase", "live", "ris_connected", "last_message", "asn", "expected_upstreams",
-               "open_events", "prefixes"}
+STATUS_KEYS = {"version", "phase", "live", "ris_connected", "last_message", "maintenance", "asn",
+               "expected_upstreams", "open_events", "prefixes"}
 PREFIX_KEYS = {"prefix", "state", "visible", "baseline", "pct", "upstreams", "peers", "missing"}
 EVENT_KEYS = {"id", "kind", "kind_name", "severity", "prefix", "start_ts", "end_ts", "open", "title", "min_visible",
               "baseline", "historical", "url", "neighbour", "detail"}
@@ -174,7 +174,7 @@ def test_one_event(client, token):
 
 
 def test_the_text_report(web, client, token, monkeypatch):
-    async def no_lookups(sourceapp, asns):   # the report asks RIPEstat about the upstreams' neighbours: not here
+    async def no_lookups(sourceapp, asns, timeout=None):   # the report asks RIPEstat about the upstreams' neighbours: not here
         return {}
     monkeypatch.setattr(web.tree, "upstream_neighbors", no_lookups)
     r = client.get("/api/v1/events/1/report", headers=bearer(token))

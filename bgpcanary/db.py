@@ -149,6 +149,19 @@ CREATE TABLE IF NOT EXISTS alert_log (
     ok INTEGER,
     error TEXT
 );
+
+-- Alerts not yet out (Service._decide): 'deciding' from the moment the event happens (one a stop cuts off is sent at
+-- the next start), 'held' while maintenance is on, 'retry' for the channels that failed (alerts.channel_key).
+CREATE TABLE IF NOT EXISTS alert_queue (
+    event_id INTEGER NOT NULL,
+    phase TEXT NOT NULL,
+    created REAL NOT NULL,
+    state TEXT NOT NULL,
+    channels TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_ts REAL,
+    PRIMARY KEY (event_id, phase)
+);
 """
 
 

@@ -84,9 +84,12 @@ document.addEventListener("DOMContentLoaded", () => {
   </div>
   <div class="panel">
     <h2>Alerts sent</h2>
+    {% if in_maint %}<p class="muted" style="margin-top:0">Began during <a href="/settings#maintenance">maintenance</a> (<time data-ts="{{ in_maint.since }}"></time> to <time data-ts="{{ in_maint.until }}"></time>, started by {{ in_maint.by }}{% if in_maint.note %}: {{ in_maint.note }}{% endif %}).
+      {% if in_maint.until > now %}Its alerts wait for the end: if it's still going then, it sends its alert; if it's over by then, nothing.{% else %}Its alerts waited for the end: one still going then sent its alert, one over by then sent nothing.{% endif %}</p>{% endif %}
     <table>
       {% for a in alerts %}<tr><td><time data-ts="{{ a.ts }}" data-sec="1"></time></td><td>{{ a.channel }}</td><td>{% if a.ok %}<span class="badge b-ok">sent</span>{% else %}<span class="badge b-critical">failed</span> <span class="muted">{{ a.error|mask_urls }}</span>{% endif %}</td></tr>
-      {% else %}<tr><td class="muted">{% if ev.historical %}Events found during backfill don't send alerts.{% else %}None. Notifications for this alert type may be off or limited to higher severities (Settings › Alert channels › What to alert on).{% endif %}</td></tr>{% endfor %}
+      {% else %}{% if not waiting %}<tr><td class="muted">{% if ev.historical %}Events found during backfill don't send alerts.{% else %}None. Notifications for this alert type may be off or limited to higher severities (Settings › Alert channels › What to alert on).{% endif %}</td></tr>{% endif %}{% endfor %}
+      {% for q in waiting %}<tr><td><time data-ts="{{ q.created }}" data-sec="1"></time></td><td>{{ q.phase }} alert</td><td>{% if q.state == 'held' %}<span class="badge b-warning">held</span> <span class="muted">until maintenance ends</span>{% elif q.state == 'retry' %}<span class="badge b-warning">retrying</span> <span class="muted">{{ q.channels|fromjson|length }} channel{{ 's' if (q.channels|fromjson|length) != 1 }}, next try <time data-ts="{{ q.next_ts }}" data-sec="1"></time></span>{% else %}<span class="badge b-info">being sent</span>{% endif %}</td></tr>{% endfor %}
     </table>
   </div>
 </div>

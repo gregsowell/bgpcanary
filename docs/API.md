@@ -50,9 +50,16 @@ The test suite holds this contract (`tests/test_api.py`).
 
 ### `GET /healthz` (no token)
 
-Is bgpcanary up: `{"ok": true, "version": "1.7.0", "started": 1793277600.1, "phase": "live", "configured": true}`.
-`configured` is false until an ASN and a prefix are set. The container's health check and `bgpcanary-update` use
-it.
+Is bgpcanary up: `{"ok": true, "version": "1.7.14", "started": 1793277600.1, "phase": "live", "configured": true,
+"ris_live": "connected", "ris_heard_s": 2}`. `configured` is false until an ASN and a prefix are set. The container's
+health check and `bgpcanary-update` use it.
+
+`ris_live` (since 1.7.14) says whether its live data is flowing: `connected`, `disconnected`, or `starting` (before
+its first connection, while history loads). `ok` stays true either way: point a keyword or JSON check at `ris_live` to
+have your own monitoring go red when bgpcanary goes blind, not only when it's down. RIS Live drops now and then for a
+minute or two, so allow for that. `ris_heard_s` is how many seconds ago RIS Live's last message arrived (null before
+the first one). It can be hours on a connection that's fine, since the stream carries only what concerns your
+prefixes, so don't alert on it.
 
 ### `GET /api/v1/me`
 
@@ -70,6 +77,7 @@ The monitor right now: the dashboard's table.
   "live": true,
   "ris_connected": true,
   "last_message": 1793277600.5,
+  "maintenance": null,
   "asn": 64500,
   "expected_upstreams": [{"asn": 64496, "name": "UPSTREAM-ONE"}, {"asn": 64497, "name": "UPSTREAM-TWO"}],
   "open_events": 1,
@@ -92,6 +100,7 @@ The monitor right now: the dashboard's table.
 |---|---|
 | `live` | Live monitoring is running. False while history loads or RIS Live is reconnecting (`phase` says what's going on); every prefix's `state` is then `starting`. |
 | `ris_connected`, `last_message` | The RIS Live feed, and when its last message arrived. |
+| `maintenance` | Null, or the maintenance window in force: `since`, `until` (when it ends by itself), `by` (who started it) and `note`. Alerts wait until it ends (Settings › Maintenance mode). Since 1.7.14. |
 | `open_events` | Warning and critical events still going on (the Events page's "open" filter). |
 | `state` | `ok`, `degraded` (visibility below the threshold, not yet for the sustain time), `down` (an outage is open) or `starting`. |
 | `visible`, `baseline`, `pct` | RIS peers seeing the prefix now, the normal count (the 95th percentile of the last 24 h), and the first as a percentage of the second. Null until there is a baseline. |

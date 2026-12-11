@@ -80,6 +80,32 @@ Settings › Monitored network shows which exchanges PeeringDB lists for you, wi
 | Registry problem / filter simulation / IRR / as-set change | info–critical | From the registry watch |
 | Watched path changed | info | A network on the [Path finder](#path-finder)'s watch list: the path to it (or back from it) changed in two checks in a row |
 | Route Views collector stopped working | info / warning | A Route Views collector stopped working for everyone and was replaced by the one that sees the most paths to your prefixes, or dropped if none sees five ([Collectors that stop working](#collectors-that-stop-working)). A warning instead when one hasn't answered your server for days but Route Views still gets data from it, or when none of them has |
+| RIS Live stopped | warning | bgpcanary has been cut off from RIPE's RIS Live stream, its live view of your routes, for an hour (*Alert when cut off from RIS Live for*, under Detection & data sources): it can't reconnect, or isn't back in sync. RIS Live drops now and then, and bgpcanary reconnects within minutes, so this is for when it can't. A connection that's up but quiet doesn't count: the stream carries only what concerns your prefixes. Meanwhile route changes are seen only through RIPEstat's looking glass, every few minutes. Clears once it's back |
+
+**Delivery.** An alert that fails on a channel (the mail server or a webhook doesn't take it) is tried again on
+that channel alone, 2, 5, 15 and 30 minutes later, and then given up; the event page and the alert log say so. A
+retry says it's late. An opening or escalation whose event is over by then isn't sent again: its recovery alert
+says it all. An alert that a restart cut off goes out at the next start (unless it's more than 6 hours old), marked
+as late. The email's tree pictures wait for RIPEstat 20 seconds at most; an alert never waits more than a minute
+for its pictures, and goes without them after that.
+
+### Maintenance mode
+
+Planned work on your network? Settings › **Maintenance mode** (admins) puts bgpcanary into maintenance for a set
+time, 15 minutes to 8 hours or any number of minutes up to a day, with an optional note. It ends by itself when the
+time is up, so it can't be left on by mistake; *Extend* and *End now* are on the Settings page and on the banner every
+page shows meanwhile. Who started, extended or ended it goes in the service log.
+
+Everything is still watched and recorded; only the alerts wait. When maintenance ends:
+
+- an event that began during it and is still going sends its alert then (as it stands then);
+- one that began and ended inside it sends nothing (it's on the Events page, and its page says it began during
+  maintenance);
+- one alerted before maintenance began that ended during it sends its recovery, and one that escalated during it,
+  the escalation.
+
+Alerts held this way have a "Maintenance" line saying so. Retries of earlier alerts wait too. The API's
+`/api/v1/status` has the window in force (`maintenance`).
 
 ### Known transit filters
 

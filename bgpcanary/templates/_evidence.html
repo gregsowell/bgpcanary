@@ -36,7 +36,7 @@
   {% if evd.mix.movers %}
   <p style="font-size:13px;margin:8px 0 0"><strong>Behind it</strong> <span class="muted">(between the first two moments: the networks behind your upstreams whose way to you changed)</span>:
     {% for m in evd.mix.movers %}{{ asn(m.asn) }}
-      {%- if m['from'] and m['to'] and m['from'] != m['to'] %} switched from via {{ asn(m['from']) }} to via {{ asn(m['to']) }} <span class="muted">({{ m.peers }} peers)</span>
+      {%- if m['from'] and m['to'] and m['from'] != m['to'] %} switched from via {{ asn(m['from']) }} to via {{ asn(m['to']) }} <span class="muted">({{ m.peers }} peer{{ 's' if m.peers != 1 }})</span>
       {%- elif not m.after %} stopped carrying you via {{ asn(m['from']) }} <span class="muted">({{ m.before }} → 0 peers)</span>
       {%- elif not m.before %} started carrying you via {{ asn(m['to']) }} <span class="muted">(0 → {{ m.after }} peers)</span>
       {%- else %} via {{ asn(m['to']) }}: <span class="muted">{{ m.before }} → {{ m.after }} peers</span>{% endif %}{{ '; ' if not loop.last }}{% endfor %}</p>
@@ -44,7 +44,7 @@
   {% for snap in evd.paths %}
   <details {{ 'open' if loop.index == 2 }} style="margin-top:10px"><summary><strong>AS paths {{ snap.label }}</strong> <span class="muted">· <time data-ts="{{ snap.ts }}" data-sec="1"></time> · prepends collapsed (Route Views below shows exact paths)</span></summary>
     {% for g in snap.groups %}
-    <div style="margin:8px 0 2px;font-size:13px">via {{ asn(g.upstream) }} · {{ g.peers }} peers</div>
+    <div style="margin:8px 0 2px;font-size:13px">via {{ asn(g.upstream) }} · {{ g.peers }} peer{{ 's' if g.peers != 1 }}</div>
     <pre style="margin:0">{% for p, n in g.paths %}{{ '%4d' % n }} ×  {{ p }}
 {% endfor %}{% if g.more %}        (+{{ g.more }} more distinct paths){% endif %}</pre>
     {% else %}<p class="muted">No paths recorded at this moment.</p>{% endfor %}

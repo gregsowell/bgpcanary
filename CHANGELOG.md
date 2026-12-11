@@ -6,6 +6,17 @@ anything, and major releases may need you to read the notes before upgrading.
 
 ## [Unreleased]
 
+## [1.7.15] - 2026-12-11
+
+### Added
+- **Transit customers.** If you sell transit, list the networks you sell it to under Settings › Monitoring (*Transit customer ASNs*), or as `customers = [...]` under `[monitor]` in the config file. Your ASN in front of theirs in a path is expected, so their routes are no longer reported as *Your ASN in someone else's path*. Every network after yours in a path has to be listed, so add your customers' own customers if you carry those too. A customer passing you routes from its other providers or peers is still reported, because that's a leak through you. See [Monitored network](docs/CONFIGURATION.md#monitored-network-settings--monitored-network).
+
+### Fixed
+- **A BGP session reset could raise an *Expected upstream missing* alert.** The event opened as soon as an upstream carried none of a prefix's paths at the end of a 30-second bucket, so a reset that was over within a minute still sent an alert and then its recovery. Now the upstream has to carry none of them for the sustain time (a minute by default, the outage setting). An upstream that usually carries a good share of them and loses them all is an *Upstream down* event, which says more, and it's no longer reported as a missing upstream as well.
+- **The end of a peer leak raised an *Upstream shift* warning.** Its close said the routes had settled on a new mix, though it was the mix from before the leak. When a leak ends, the RIS peers that went through the peer go back to your upstreams, and that counted as a move between them. An exchange dropping out did the same: everyone who reached you through it coming in through your transit opened an upstream shift ahead of the *Exchange peers lost* event. Now only RIS peers that leave one upstream for another count. Peers moving to or from your exchange peers have checks of their own.
+- **Event titles said "(1 peers)".** They say "(1 peer)" now, and so do the other places that print a count: the evidence on event pages and in reports, the transit filter notices and the Registry page.
+- The docs described the *Owned space* setting backwards: your announcements inside it are what's *not* flagged.
+
 ## [1.7.14] - 2026-12-11
 
 ### Added
@@ -576,7 +587,8 @@ First public release.
 - Admin and viewer roles; all settings in the web UI.
 - Installer for Rocky / AlmaLinux / RHEL 9 and 10, `bgpcanary-update` with backups and rollback, `bgpcanary-uninstall`, and an in-app update notice.
 
-[Unreleased]: https://github.com/gregsowell/bgpcanary/compare/v1.7.14...HEAD
+[Unreleased]: https://github.com/gregsowell/bgpcanary/compare/v1.7.15...HEAD
+[1.7.15]: https://github.com/gregsowell/bgpcanary/compare/v1.7.14...v1.7.15
 [1.7.14]: https://github.com/gregsowell/bgpcanary/compare/v1.7.13...v1.7.14
 [1.7.13]: https://github.com/gregsowell/bgpcanary/compare/v1.7.12...v1.7.13
 [1.7.12]: https://github.com/gregsowell/bgpcanary/compare/v1.7.11...v1.7.12

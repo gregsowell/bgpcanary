@@ -38,6 +38,7 @@ class Config:
     prefixes: list
     expected_upstreams: list
     peers: list         # neighbours that are peers, not transit (private peering; exchange members are found in PeeringDB)
+    customers: list     # networks you sell transit to: your ASN in front of theirs in a path is expected
     owned_space: list
     max_unmonitored: int
     db_path: str
@@ -161,8 +162,8 @@ CONTROL_DEFAULT = ["1.1.1.0/24", "8.8.8.0/24"]
 
 def monitor_settings_dict(cfg) -> dict:
     return {"asn": cfg.asn, "prefixes": list(cfg.prefixes), "expected_upstreams": list(cfg.expected_upstreams),
-            "peers": list(cfg.peers), "owned_space": list(cfg.owned_space), "probe_targets": list(cfg.probe_targets),
-            "site_name": cfg.site_name}
+            "peers": list(cfg.peers), "customers": list(cfg.customers), "owned_space": list(cfg.owned_space),
+            "probe_targets": list(cfg.probe_targets), "site_name": cfg.site_name}
 
 
 def apply_monitor_settings(cfg, data: dict | None) -> None:
@@ -172,6 +173,7 @@ def apply_monitor_settings(cfg, data: dict | None) -> None:
     cfg.prefixes = _valid_prefixes(data.get("prefixes", cfg.prefixes), "prefix")
     cfg.expected_upstreams = [int(x) for x in data.get("expected_upstreams", cfg.expected_upstreams)]
     cfg.peers = [int(x) for x in data.get("peers", cfg.peers)]
+    cfg.customers = [int(x) for x in data.get("customers", cfg.customers)]
     cfg.owned_space = _valid_prefixes(data.get("owned_space", cfg.owned_space), "owned prefix")
     cfg.probe_targets = list(data.get("probe_targets", cfg.probe_targets))
     cfg.site_name = data.get("site_name") or cfg.site_name
@@ -189,7 +191,8 @@ TUNING = [
     ("sustain_seconds", "Outage detection", "Sustain time (seconds)", "int",
      {"min": 0, "max": 3600, "help": "How long visibility must stay below the threshold before an outage opens "
                                      "(and above the recovery level before it closes). Shorter drops are logged "
-                                     "as brief dips."}),
+                                     "as brief dips. An expected upstream must carry none of a prefix's paths "
+                                     "this long before it's reported missing."}),
     ("recover_threshold_pct", "Outage detection", "Consider it recovered at (% of normal visibility)", "float",
      {"min": 10, "max": 100, "help": "An outage closes once visibility is back at or above this share of normal "
                                      "(for the sustain time).", "pct_of_baseline": True}),
@@ -400,8 +403,9 @@ ALERT_TYPES = [
      "desc": "Most RIPE Atlas probes got no reply from one of your own addresses in a round of pings, whatever BGP "
              "shows.", "tuning": ["loss_alert_pct"]},
     {"kind": "upstream_missing", "group": "Upstreams", "name": "Expected upstream missing", "sev": ("warning",),
-     "desc": "An upstream listed under Monitored network carries none of a prefix's paths while the prefix is "
-             "otherwise visible.", "tuning": []},
+     "desc": "An upstream listed under Monitored network carries none of a prefix's paths for the sustain time "
+             "while the prefix is otherwise visible. An upstream that usually carries a good share of them and "
+             "loses them all is an upstream-down event instead.", "tuning": []},
     {"kind": "upstream_down", "group": "Upstreams", "name": "Upstream down", "sev": ("warning",),
      "desc": "One of your upstreams stops carrying almost all of a prefix's paths while you stay visible through the "
              "others. The alert says what changed behind it: which of its own upstreams stopped carrying you, which "
@@ -414,7 +418,8 @@ ALERT_TYPES = [
      "tuning": ["transit_lost_check", "transit_lost_min_pct", "transit_lost_pct", "transit_lost_warn_minutes"]},
     {"kind": "upstream_shift", "group": "Upstreams", "name": "Upstream shift", "sev": ("warning",),
      "desc": "A large share of the internet switches which of your upstreams it uses within minutes while "
-             "visibility holds (a session flap or re-route). Triggers Route Views and Atlas checks.",
+             "visibility holds (a session flap or re-route). Peers moving to or from your exchange peers aren't "
+             "counted: those have checks of their own. Triggers Route Views and Atlas checks.",
      "tuning": ["shift_pct", "shift_window_seconds", "shift_quiet_seconds"]},
     {"kind": "unexpected_upstream", "group": "Upstreams", "name": "Unexpected upstream", "sev": ("warning",),
      "desc": "Your prefix is reached through an AS adjacent to you that isn't one of your expected upstreams.",
@@ -443,7 +448,7 @@ ALERT_TYPES = [
      "tuning": ["covering_min_length", "covering_ignore"]},
     {"kind": "asn_in_path", "group": "Hijacks and leaks", "name": "Your ASN in someone else's path",
      "sev": ("warning",), "desc": "Your ASN appears in the middle of a path for space you don't originate (a leak "
-                                  "or path manipulation).", "tuning": []},
+                                  "or path manipulation). Not for routes to your transit customers.", "tuning": []},
     {"kind": "unexpected_prefix", "group": "Hijacks and leaks", "name": "Unmonitored prefix from your ASN",
      "sev": ("warning",), "desc": "Your ASN originates a prefix you don't monitor.", "tuning": ["max_unmonitored"]},
     {"kind": "transit_filter", "group": "Background checks", "name": "Transit not carrying you (FYI)",
@@ -670,6 +675,7 @@ def _load(path):
         prefixes=[normalize_prefix(x) for x in mon.get("prefixes", [])],
         expected_upstreams=[int(x) for x in mon.get("expected_upstreams", [])],
         peers=[int(x) for x in mon.get("peers", [])],
+        customers=[int(x) for x in mon.get("customers", [])],
         owned_space=[normalize_prefix(x) for x in mon.get("owned_space", [])],
         max_unmonitored=int(mon.get("max_unmonitored", 200)),
         db_path=raw.get("storage", {}).get("db_path", "/var/lib/bgpcanary/bgpcanary.db"),

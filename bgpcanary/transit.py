@@ -270,7 +270,8 @@ class TransitCheck:
                 continue  # needs two consecutive checks before it is reported
             if r["how"] == "round":
                 title = f"{nm(t)} isn't carrying {prefix} straight from {nm(u)}"
-                how = (f"{prefix} only the long way round, via {nm(r['via'][0])} and then {nm(u)} ({r['n']} peers). "
+                how = (f"{prefix} only the long way round, via {nm(r['via'][0])} and then {nm(u)} "
+                       f"({r['n']} peer{'' if r['n'] == 1 else 's'}). "
                        f"The direct path would normally win, so your prefix is probably not accepted on the "
                        f"{nm(u)}–{nm(t)} session itself")
             else:

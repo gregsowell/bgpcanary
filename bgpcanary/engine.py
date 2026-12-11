@@ -152,6 +152,7 @@ class Engine:
         self.rib_ver: dict[str, int] = {}
         self._vis, self._summ = {}, {}
         self.anomalies: dict[str, dict] = {}
+        self.missing_since: dict[str, float] = {}   # "upstream_missing|prefix|asn" -> since when (_missing_upstreams)
         # the transit filter check's known filters that would be reported otherwise ("tf|prefix|upstream|transit"):
         # no notice is open for them, but the upstream-down explanation still counts them (transit.py keeps this)
         self.known_filters: set[str] = set()
@@ -246,6 +247,8 @@ class Engine:
             return False   # our own announcement inside space we hold (owned_space) - expected, not tracked
         if prefix in self.rib:
             return True
+        if self._via_customers(path):
+            return False   # a transit customer's route through us (customers): expected, not tracked
         # Anything else our ASN originates or appears in is tracked, up to a cap, so a large network that
         # only lists some of its prefixes can't flood the RIB/DB. Hitting the cap posts one FYI notice: from the
         # live engine only, or each gap fill would post it again.
@@ -266,6 +269,16 @@ class Engine:
 
     def _owned(self, net):
         return any(net.version == o.version and (net == o or net.subnet_of(o)) for o in self.owned)
+
+    def _via_customers(self, path):
+        """A path through us to a transit customer of ours: every network after us in it (toward the origin) is one
+        listed as a customer, so our ASN in it is expected. A customer's own customers count only when they're listed
+        too, so a customer passing us routes from its other providers or peers still counts: a leak through us."""
+        cust = self.cfg.customers
+        if not cust or self.asn not in path:
+            return False
+        rest = path[len(path) - path[::-1].index(self.asn):]
+        return bool(rest) and all(a in cust for a in rest)
 
     def _parent(self, prefix):
         cache = self.__dict__.setdefault("_parent_cache", {})
@@ -631,9 +644,11 @@ class Engine:
                         items.append(("unexpected_prefix", "warning",
                                       f"AS{self.asn} originating unmonitored {prefix}"))
                 elif self.asn in e.path:
-                    # our ASN in the middle of someone else's path: a leak through us, or a forged path
-                    items.append(("asn_in_path", "warning",
-                                  f"AS{self.asn} appears in the path to {prefix} (origin AS{org})"))
+                    # our ASN in the middle of someone else's path: a leak through us, or a forged path, unless it's
+                    # a route to one of our transit customers (a prefix also seen some other way is tracked anyway)
+                    if not self._via_customers(e.path):
+                        items.append(("asn_in_path", "warning",
+                                      f"AS{self.asn} appears in the path to {prefix} (origin AS{org})"))
                 else:
                     net = ipaddress.ip_network(prefix, strict=False)
                     covered = [p for p, n in self.nets.items() if net.version == n.version and net.supernet_of(n)]
@@ -655,8 +670,11 @@ class Engine:
         # Many hits of the same broad kind -> one summary event instead of one per prefix
         advice = {"unexpected_prefix": "If these are yours, list them as monitored prefixes or under 'Other address "
                                        "space you hold' in Settings > Monitoring.",
-                  "asn_in_path": f"Expected if you give these networks transit; otherwise someone is announcing "
-                                 f"paths through AS{self.asn} that don't go through you (a leak or a forged path)."}
+                  "asn_in_path": f"If you give these networks transit, list them as transit customers in Settings > "
+                                 f"Monitoring (and their own customers, if you carry those too), and their routes "
+                                 f"aren't reported. Otherwise someone is announcing paths through AS{self.asn} that "
+                                 f"don't go through you, or a customer is passing you routes it shouldn't (a leak "
+                                 f"or a forged path)."}
         for kind, label in (("unexpected_prefix", f"AS{self.asn} is originating {{n}} unmonitored prefixes"),
                             ("asn_in_path", f"AS{self.asn} appears in the paths of {{n}} other prefixes")):
             keys = [k for k, v in out.items() if v[0] == kind]
@@ -679,7 +697,8 @@ class Engine:
             self.anomalies.setdefault(key, {"id": None, "zero_since": None, "sev": None})
 
     def _missing_upstreams(self, now):
-        """Expected upstreams that currently carry none of a monitored prefix's paths (live mode only)."""
+        """Expected upstreams that carry none of a monitored prefix's paths, and haven't for the sustain time (live mode
+        only). The wait is what keeps a BGP session reset that's over within it from being reported."""
         out = {}
         if self.historical or not self.cfg.expected_upstreams:
             return out
@@ -690,16 +709,23 @@ class Engine:
                     u = paths.upstream(e.path)
                     ups[u] = ups.get(u, 0) + 1
             # The prefix not seen at all, or in an outage (or the start of one): that's alerted on its own, so no
-            # missing upstream opens then. One already open stays open until the upstream carries it again: neither
-            # that nor an upstream-down event (which says more) means it's back.
+            # missing upstream opens then, and nor does one while an upstream-down event for it (which says more) is
+            # open; the wait starts afresh after either. One already open stays open until the upstream carries it
+            # again: neither of those means it's back.
             down = not ups or m.state != "ok" or m.dip_start is not None
             for u in self.cfg.expected_upstreams:
-                if ups.get(u):
-                    continue
                 key = f"upstream_missing|{p}|{u}"
-                if key in self.anomalies or not (down or f"ud|{p}|{u}" in self.anomalies):
-                    out[key] = ["upstream_missing", "warning", p,
-                                f"Expected upstream AS{u} is not carrying {p}", 0, now, {"key": key, "asn": u}]
+                if ups.get(u):
+                    self.missing_since.pop(key, None)
+                    continue
+                if key not in self.anomalies:
+                    if down or f"ud|{p}|{u}" in self.anomalies:
+                        self.missing_since.pop(key, None)
+                        continue
+                    if now - self.missing_since.setdefault(key, now) < self.cfg.sustain_seconds:
+                        continue
+                out[key] = ["upstream_missing", "warning", p, f"Expected upstream AS{u} is not carrying {p}", 0,
+                            self.missing_since.get(key, now), {"key": key, "asn": u}]
         return out
 
     def _detect_anomalies(self, now):
@@ -712,7 +738,7 @@ class Engine:
                 continue
             detail["peers"] = n
             if kind != "upstream_missing" and not key.endswith("|summary"):
-                title = f"{title} ({n} peers)"
+                title = f"{title} ({n} peer{'' if n == 1 else 's'})"
             eid = self._new_event(kind, sev, prefix, first, title, detail)
             self.anomalies[key] = {"id": eid, "zero_since": None, "sev": sev}
         for key, a in list(self.anomalies.items()):
@@ -995,8 +1021,8 @@ class Engine:
             (x, ux), k = via[0]
             way = f"through your upstream {self._label(ux)}" if x == ux else \
                 f"through {self._label(x)} behind your upstream {self._label(ux)}"
-            note.append(f"{T} still carries you, now mostly {way} ({k} RIS peers): either {U} lost its session with "
-                        f"{T}, or {T} now prefers that way in.")
+            note.append(f"{T} still carries you, now mostly {way} ({k} RIS peer{'' if k == 1 else 's'}): either {U} "
+                        f"lost its session with {T}, or {T} now prefers that way in.")
         else:
             note.append(f"Usually {U} lost its session with {T}, or {T} stopped passing your prefix on.")
         # (one that waited for its upstream to settle may have lasted long enough to be a warning already)
@@ -1027,10 +1053,9 @@ class Engine:
         base = m.baseline() or v
         then, then_chains = m.ups_hist[0][1], m.ups_hist[0][2]
         floor = max(3, int(base * 0.02))   # a mover: a network that moved at least this many peers' paths
-        moved = sum(max(0, n - then.get(u, 0)) for u, n in ups.items())
-        step = lambda a, b: sum(max(0, n - a.get(u, 0)) for u, n in b.items())   # peers moved between two buckets
+        moved = _between(then, ups)   # RIS peers that moved from one upstream to another in the window
         prev = m.ups_hist[-2][1] if len(m.ups_hist) > 1 else ups
-        moving = base and step(prev, ups) >= base * pct / 400   # this bucket itself saw real movement
+        moving = base and _between(prev, ups) >= base * pct / 400   # this bucket itself saw real movement
         big = (pct > 0 and base and len(m.ups_hist) > 1 and moved >= base * pct / 100 and m.state == "ok"
                and v >= base * self.cfg.outage_threshold_pct / 100)
         m.shift_hits = m.shift_hits + 1 if big else 0
@@ -1044,7 +1069,7 @@ class Engine:
                 open_["peak"] = max(open_.get("peak", 0), moved)
             elif now - open_.get("last_big", now) >= self.cfg.shift_quiet_seconds:
                 before = open_.get("before") or {}
-                back = sum(abs(ups.get(u, 0) - before.get(u, 0)) for u in set(ups) | set(before)) / 2
+                back = _between(before, ups)   # (peers that only came back from a peer, or from nowhere, don't count)
                 how = ("traffic went back to its previous upstreams" if back < base * pct / 200
                        else "it settled on a new mix: " + ", ".join(f"{nm(u)} {n}" for u, n in
                                                                     sorted(ups.items(), key=lambda x: -x[1])))
@@ -1075,7 +1100,7 @@ class Engine:
         # start: the first bucket in the window where peers began to move (not the window's edge)
         hist = list(m.ups_hist)
         began = next((hist[i][0] - self.B for i in range(1, len(hist))
-                      if step(hist[i - 1][1], hist[i][1]) >= base * pct / 400), hist[0][0])
+                      if _between(hist[i - 1][1], hist[i][1]) >= base * pct / 400), hist[0][0])
         # who moved: the networks behind your upstreams whose next hop toward you changed (or whose reach did)
         mv = paths.movers(then_chains, chains or {}, floor)
         who = "; ".join(paths.mover_text(x, self._label) for x in mv[:3])
@@ -1411,6 +1436,16 @@ class Engine:
                              time.strftime("%Y-%m-%d", time.gmtime(e.ts)), " ".join(map(str, e.path)))
         self.conn.commit()
         return changes
+
+
+def _between(a, b):
+    """How many RIS peers moved from one upstream to another going from mix `a` to mix `b` ({upstream: RIS peers}):
+    what some lost and others gained, the smaller of the two. Peers that arrive from somewhere else (one of your peers,
+    or nowhere) or leave for it aren't a move between upstreams: when a peer's leak ends, its RIS peers all go back to
+    your upstreams, and that's the leak ending, not an upstream shift."""
+    gained = sum(max(0, n - a.get(u, 0)) for u, n in b.items())
+    lost = sum(max(0, n - b.get(u, 0)) for u, n in a.items())
+    return min(gained, lost)
 
 
 def _span(sec):

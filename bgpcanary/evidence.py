@@ -698,7 +698,7 @@ def as_text(cfg, ev, d, link=""):
             w(f"AS paths seen by RIS peers {snap['label']} ({_when(snap['ts'])}), prepends collapsed "
               "(see the Route Views output below for exact paths):")
             for g in snap["groups"]:
-                w(f"  via {nm(g['upstream'])}: {g['peers']} peers")
+                w(f"  via {nm(g['upstream'])}: {g['peers']} peer{'' if g['peers'] == 1 else 's'}")
                 for p, n in g["paths"]:
                     w(f"    {n:4d} x  {p}")
                 if g["more"]:

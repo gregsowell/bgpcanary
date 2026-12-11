@@ -24,6 +24,10 @@
       <input name="peers" value="{{ m.peers|join(', ') }}" placeholder="e.g. 64510, 64511">
       <span style="font-size:12px">Peers at your internet exchanges are found in PeeringDB automatically{% if px and px.exchanges %} (see below){% endif %}. List private peers here, and peers at exchanges PeeringDB doesn't know about. Peers go on the connectivity tree's "Exchanges" branch and get checks of their own (exchange peers lost, peer leak) instead of "unexpected upstream" warnings.</span>
     </label>
+    <label class="span2">Transit customer ASNs (optional: networks you sell transit to)
+      <input name="customers" value="{{ m.customers|join(', ') }}" placeholder="e.g. 64520, 64521">
+      <span style="font-size:12px">Your ASN in front of theirs in other networks' paths is expected, so their routes aren't reported as "your ASN in someone else's path". Every network after yours in a path must be listed: add your customers' own customers if you carry them too. A customer passing you routes from its other providers or peers is still reported: that's a leak through you.</span>
+    </label>
     <label class="span2">Other address space you hold (optional; allocations or aggregates, one per line)
       <textarea name="owned_space" rows="2" placeholder="198.51.100.0/22">{{ m.owned_space|join('\n') }}</textarea>
       <span style="font-size:12px">Space you hold but don't want charted. Your ASN announcing prefixes or registering route objects inside it is treated as expected instead of being flagged. Larger networks should list their aggregates here.</span>

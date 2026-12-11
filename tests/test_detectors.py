@@ -143,7 +143,7 @@ def test_a_more_specific_from_another_network_is_critical(make):
     s.eng.tick(T0 + 630)
     (ev,) = events(s)
     assert (ev["kind"], ev["severity"], ev["prefix"]) == ("more_specific", "critical", "192.0.2.0/25")
-    assert ev["title"] == f"More-specific 192.0.2.0/25 of {P1} originated by AS{OTHER} (1 peers)"
+    assert ev["title"] == f"More-specific 192.0.2.0/25 of {P1} originated by AS{OTHER} (1 peer)"
 
 
 def test_a_more_specific_from_your_own_network_is_a_warning(make):
@@ -163,7 +163,7 @@ def test_a_covering_prefix_from_another_network_is_a_warning(make):
     s.eng.tick(T0 + 630)
     (ev,) = events(s)
     assert (ev["kind"], ev["severity"], ev["prefix"]) == ("covering_prefix", "warning", "192.0.2.0/23")
-    assert ev["title"] == f"192.0.2.0/23 (covering {P1}) announced by AS{OTHER} (1 peers)"
+    assert ev["title"] == f"192.0.2.0/23 (covering {P1}) announced by AS{OTHER} (1 peer)"
 
 
 @pytest.mark.parametrize("changes, reported", [
@@ -197,7 +197,7 @@ def test_your_asn_in_the_middle_of_another_networks_path_is_a_warning(make):
     s.eng.tick(T0 + 630)
     (ev,) = events(s)
     assert (ev["kind"], ev["severity"], ev["prefix"]) == ("asn_in_path", "warning", "203.0.113.0/24")
-    assert ev["title"] == f"AS{ME} appears in the path to 203.0.113.0/24 (origin AS{OTHER}) (1 peers)"
+    assert ev["title"] == f"AS{ME} appears in the path to 203.0.113.0/24 (origin AS{OTHER}) (1 peer)"
     assert "198.51.100.0/24" not in s.eng.rib      # (not even tracked)
 
 
@@ -207,8 +207,8 @@ def test_your_asn_originating_a_prefix_you_dont_monitor_is_a_warning(make):
     hear(s, T0 + 605, {X1: [65003, U1, ME]}, "192.0.2.0/23")   # your own aggregate: unmonitored, not "covering"
     s.eng.tick(T0 + 630)
     assert [(e["kind"], e["severity"], e["title"]) for e in events(s)] == [
-        ("unexpected_prefix", "warning", f"AS{ME} originating unmonitored 198.51.100.0/24 (1 peers)"),
-        ("unexpected_prefix", "warning", f"AS{ME} originating unmonitored 192.0.2.0/23 (1 peers)")]
+        ("unexpected_prefix", "warning", f"AS{ME} originating unmonitored 198.51.100.0/24 (1 peer)"),
+        ("unexpected_prefix", "warning", f"AS{ME} originating unmonitored 192.0.2.0/23 (1 peer)")]
 
 
 def test_your_announcements_in_address_space_you_hold_arent_reported(make):
@@ -239,7 +239,7 @@ def test_a_route_through_a_neighbour_that_isnt_one_of_your_upstreams_is_a_warnin
     s.eng.tick(T0 + 630)
     (ev,) = events(s, "unexpected_upstream")
     assert (ev["severity"], ev["prefix"], ev["start_ts"], ev["end_ts"]) == ("warning", P1, T0 + 605, None)
-    assert ev["title"] == f"{P1} seen via unexpected upstream AS{STRANGER} (1 peers)"
+    assert ev["title"] == f"{P1} seen via unexpected upstream AS{STRANGER} (1 peer)"
     assert json.loads(ev["detail"])["key"] == f"unexpected_upstream|{P1}|{STRANGER}"
     assert events(s, "new_upstream") == []          # (that's for a network with no expected upstreams listed)
 
@@ -275,14 +275,38 @@ def test_with_no_expected_upstreams_listed_a_new_upstream_is_a_warning(make):
 ONLY_U1 = {p: [65001, T1, U1, ME] for p in RIS}
 
 
-def test_an_expected_upstream_carrying_none_of_a_prefixs_paths_is_missing(make):
+def test_an_expected_upstream_carrying_none_of_a_prefixs_paths_for_the_sustain_time_is_missing(make):
     s = make(ONLY_U1)
-    s.eng.tick(T0 + 30)
-    (ev,) = events(s)                               # at the end of the first bucket
+    s.eng.tick(T0 + 60)
+    assert events(s) == []                          # (for the sustain time first)
+    s.eng.tick(T0 + 90)
+    (ev,) = events(s)                               # dated from the end of the first bucket it carried none in
     assert (ev["kind"], ev["severity"], ev["prefix"], ev["start_ts"], ev["end_ts"]) == \
         ("upstream_missing", "warning", P1, T0 + 30, None)
     assert ev["title"] == f"Expected upstream AS{U2} is not carrying {P1}"   # (no count of peers)
     assert json.loads(ev["detail"]) == {"key": f"upstream_missing|{P1}|{U2}", "asn": U2, "peers": 0}
+
+
+def test_many_peers_moving_from_one_upstream_to_the_other_is_an_upstream_shift(make):
+    s = make()
+    s.eng.tick(T0 + 1800)
+    hear(s, T0 + 1805, {p: [65001, T1, U1, ME] for p in RIS[10:16]})   # 6 of AS64497's 10 move to AS64496
+    s.eng.tick(T0 + 1860)
+    (ev,) = events(s, "upstream_shift")             # (a quarter of them, two buckets in a row)
+    assert ev["title"] == f"{P1}: 6 of 20 RIS peers moved between upstreams (AS{U2} 10→4, AS{U1} 10→16)"
+    hear(s, T0 + 2105, {p: USUAL[p] for p in RIS[10:16]})   # and back
+    s.eng.tick(T0 + 3600)
+    (ev,) = events(s, "upstream_shift")
+    assert ev["end_ts"] is not None and ev["title"].endswith("traffic went back to its previous upstreams")
+
+
+def test_an_upstream_session_reset_thats_over_within_the_sustain_time_isnt_reported(make):
+    s = make()
+    s.eng.tick(T0 + 1800)
+    hear(s, T0 + 1805, {p: [65001, T1, U1, ME] for p in RIS[10:]})   # AS64497's session resets: all through AS64496
+    hear(s, T0 + 1850, {p: USUAL[p] for p in RIS[10:]})              # back 45 s later, a bucket's end in between
+    s.eng.tick(T0 + 3600)
+    assert events(s) == []
 
 
 def test_a_missing_upstream_ends_once_it_has_carried_the_prefix_for_the_sustain_time(make):
@@ -324,22 +348,20 @@ def test_no_missing_upstream_opens_in_an_outage(make):
     assert [e["kind"] for e in events(s)] == ["outage"]   # (that it's AS64496 alone left is part of the outage)
 
 
-def test_a_missing_upstream_stays_open_when_an_upstream_down_event_opens_for_it(make):
+def test_an_upstream_losing_all_its_paths_is_an_upstream_down_event_and_not_also_a_missing_upstream(make):
     big = [("rrc90", f"198.18.2.{i}") for i in range(1, 41)]   # 25 RIS peers through AS64496, 15 through AS64497
     s = make({p: [65001, T1, U1, ME] if i < 25 else [65002, T2, U2, ME] for i, p in enumerate(big)})
     s.eng.tick(T0 + 1800)                           # (half an hour of history: how far AS64496 usually reaches)
     hear(s, T0 + 1805, {p: [65002, T2, U2, ME] for p in big[:25]})   # AS64496 carries none of it any more
     s.eng.tick(T0 + 2400)
-    (missing,), (down,) = events(s, "upstream_missing"), events(s, "upstream_down")
-    assert missing["end_ts"] is None and phases(s, missing) == ["open"]   # (no "resolved" while it's still gone)
-    assert down["end_ts"] is None
+    (down,) = events(s)                             # (it says more, and opens first)
+    assert (down["kind"], down["end_ts"]) == ("upstream_down", None)
     hear(s, T0 + 2405, {p: [65001, T1, U1, ME] for p in big[:25]})   # back
     s.eng.tick(T0 + 3600)
-    (missing,) = events(s, "upstream_missing")
-    assert missing["end_ts"] == T0 + 2430 and phases(s, missing) == ["open", "close"]
+    assert [(e["kind"], e["end_ts"] is not None) for e in events(s)] == [("upstream_down", True)]
 
 
-def test_the_summary_of_your_asn_in_other_paths_doesnt_send_you_to_settings_that_dont_quiet_it(make):
+def test_the_summary_of_your_asn_in_other_paths_sends_you_to_the_transit_customers_setting(make):
     s = make()
     for i in range(11):
         hear(s, T0 + 605, {X1: [65003, U1, ME, OTHER]}, f"203.0.113.{16 * i}/28")
@@ -347,10 +369,40 @@ def test_the_summary_of_your_asn_in_other_paths_doesnt_send_you_to_settings_that
         hear(s, T0 + 605, {X1: [65003, U1, ME]}, f"198.51.100.{16 * i}/28")
     s.eng.tick(T0 + 630)
     notes = {e["kind"]: json.loads(e["detail"])["note"] for e in events(s)}
-    assert "a leak or a forged path" in notes["asn_in_path"] and "Settings" not in notes["asn_in_path"]
+    assert "list them as transit customers in Settings > Monitoring" in notes["asn_in_path"]
+    assert "a leak or a forged path" in notes["asn_in_path"]
     assert "'Other address space you hold'" in notes["unexpected_prefix"]
     assert notes["unexpected_prefix"].startswith("Examples: 198.51.100.0/28, ") and ", and more. " in notes[
         "unexpected_prefix"]
+
+
+CUSTOMER, ITS_CUSTOMER = 64512, 64513               # networks you sell transit to (and one of theirs)
+
+
+def test_routes_to_your_transit_customers_arent_your_asn_in_someone_elses_path(make):
+    s = make(customers=[CUSTOMER, ITS_CUSTOMER])
+    hear(s, T0 + 605, {X1: [65003, U1, ME, CUSTOMER]}, "203.0.113.0/24")
+    hear(s, T0 + 605, {X2: [65004, U2, ME, ME, CUSTOMER, ITS_CUSTOMER]}, "198.51.100.0/24")   # (prepended)
+    s.eng.tick(T0 + 1800)
+    assert events(s) == [] and list(s.eng.rib) == [P1]   # (not even tracked)
+
+
+def test_a_customer_passing_you_another_networks_route_is_still_reported(make):
+    s = make(customers=[CUSTOMER])
+    hear(s, T0 + 605, {X1: [65003, U1, ME, CUSTOMER, OTHER]}, "203.0.113.0/24")   # from its other provider: a leak
+    s.eng.tick(T0 + 630)
+    (ev,) = events(s)
+    assert (ev["kind"], ev["title"]) == (
+        "asn_in_path", f"AS{ME} appears in the path to 203.0.113.0/24 (origin AS{OTHER}) (1 peer)")
+
+
+def test_a_leak_through_a_customer_ends_once_the_route_is_the_customers_own_again(make):
+    s = make(customers=[CUSTOMER])
+    hear(s, T0 + 605, {X1: [65003, U1, ME, CUSTOMER, OTHER]}, "203.0.113.0/24")
+    hear(s, T0 + 905, {X1: [65003, U1, ME, CUSTOMER]}, "203.0.113.0/24")   # (still followed: the prefix is tracked)
+    s.eng.tick(T0 + 1800)
+    (ev,) = events(s)
+    assert (ev["kind"], ev["start_ts"], ev["end_ts"]) == ("asn_in_path", T0 + 605, T0 + 930)
 
 
 # ------------------------------------------------------------------------------------------------ peers
@@ -392,6 +444,18 @@ def test_most_of_your_peers_at_an_exchange_stopping_at_once_is_an_exchange_loss(
     d = json.loads(ev["detail"])
     assert (d["baseline"], d["carrying"], d["lost"], d["nowhere"]) == (6, 2, IXP[:4], [])
     assert f"All 4 still reach you through your transit (AS{U1})" in d["note"]
+
+
+def test_an_exchange_dropping_out_isnt_also_an_upstream_shift(make):
+    """Everyone who reached you through it now comes through your transit: an exchange loss, not a move between
+    your upstreams."""
+    behind = {("rrc92", f"198.18.3.{i}"): [65010 + i, IXP[i % 6], ME] for i in range(12)}   # their customers
+    s = make({**WITH_IX, **behind}, exchange=IXP)
+    s.eng.tick(T0 + 900)
+    hear(s, T0 + 905, {**{p: [65010 + i, T1, U1, ME] for i, p in enumerate(behind)},
+                       **{AT_IX[a]: [a, T1, U1, ME] for a in IXP}})
+    s.eng.tick(T0 + 3600)
+    assert [e["kind"] for e in events(s)] == ["exchange_loss"]
 
 
 @pytest.mark.parametrize("dropped, setup", [(2, {"exchange": IXP}), (4, {"peers": IXP})],
@@ -446,6 +510,16 @@ def test_a_big_peer_is_learned_before_it_is_judged(make):
     s = make({**USUAL, **CUSTOMERS, **{p: leaked(p) for p in LEAKED}}, exchange=IXP)
     s.eng.tick(T0 + 3600)
     assert events(s) == []
+
+
+def test_the_end_of_a_peer_leak_isnt_an_upstream_shift(make):
+    """Its RIS peers all go back to your upstreams at once: that's the leak ending, not a move between upstreams."""
+    s = make({**USUAL, **CUSTOMERS}, exchange=IXP)
+    s.eng.tick(T0 + 900)
+    hear(s, T0 + 905, {p: leaked(p) for p in LEAKED})
+    hear(s, T0 + 1505, {p: USUAL[p] for p in LEAKED})
+    s.eng.tick(T0 + 3600)
+    assert [e["kind"] for e in events(s)] == ["peer_leak"]
 
 
 def test_a_peer_leak_ends_once_the_peer_is_back_to_its_usual_reach(make):

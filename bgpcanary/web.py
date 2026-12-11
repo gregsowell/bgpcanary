@@ -2108,7 +2108,8 @@ async def monitor_settings_page(request: Request, msg: str = "", err: int = 0):
 @app.post("/settings/monitor")
 async def monitor_settings_save(request: Request, asn: str = Form(""), prefixes: str = Form(""),
                                 expected_upstreams: str = Form(""), probe_targets: str = Form(""),
-                                owned_space: str = Form(""), site_name: str = Form(""), peers: str = Form("")):
+                                owned_space: str = Form(""), site_name: str = Form(""), peers: str = Form(""),
+                                customers: str = Form("")):
     import ipaddress
     who = admin(request)
 
@@ -2152,6 +2153,18 @@ async def monitor_settings_save(request: Request, asn: str = Form(""), prefixes:
             return back(f"AS{y} is listed both as an upstream and as a peer: keep it in one of them")
         if int(y) not in prs:
             prs.append(int(y))
+    custs = []
+    for x in _parse_list(customers):
+        y = x.upper().removeprefix("AS")
+        if not y.isdigit():
+            return back(f"Transit customer {x} isn't an ASN")
+        if int(y) == int(a):
+            return back(f"AS{y} is your own ASN, not one of your transit customers")
+        if int(y) in ups or int(y) in prs:
+            return back(f"AS{y} is listed both as {'an upstream' if int(y) in ups else 'a peer'} and as a transit "
+                        "customer: keep it in one of them")
+        if int(y) not in custs:
+            custs.append(int(y))
     owned = []
     for x in _parse_list(owned_space):
         try:
@@ -2164,8 +2177,8 @@ async def monitor_settings_save(request: Request, asn: str = Form(""), prefixes:
             targets.append(config.plain_ip(x))
         except ValueError:
             return back(f"Probe target {x} isn't an IP address")
-    data = {"asn": int(a), "prefixes": pfx, "expected_upstreams": ups, "peers": prs, "owned_space": owned,
-            "probe_targets": targets, "site_name": site_name.strip() or f"BGP Canary · AS{a}"}
+    data = {"asn": int(a), "prefixes": pfx, "expected_upstreams": ups, "peers": prs, "customers": custs,
+            "owned_space": owned, "probe_targets": targets, "site_name": site_name.strip() or f"BGP Canary · AS{a}"}
     old = config.monitor_settings_dict(cfg)
     db.kv_set(svc.aconn, config.MONITOR_KV, data)
     svc.aconn.commit()
@@ -2205,11 +2218,12 @@ async def neighbor_role(request: Request, asn: int = Form(...), role: str = Form
     data = dict(db.kv_get(svc.aconn, config.MONITOR_KV) or config.monitor_settings_dict(cfg))
     ups = [u for u in data.get("expected_upstreams", cfg.expected_upstreams) if u != asn]
     prs = [u for u in data.get("peers", cfg.peers) if u != asn]
+    custs = [u for u in data.get("customers", cfg.customers) if u != asn]   # (it's one or the other)
     (ups if role == "transit" else prs).append(asn)
-    data.update(expected_upstreams=ups, peers=prs)
+    data.update(expected_upstreams=ups, peers=prs, customers=custs)
     db.kv_set(svc.aconn, config.MONITOR_KV, data)
     svc.aconn.commit()
-    cfg.expected_upstreams, cfg.peers = list(ups), list(prs)
+    cfg.expected_upstreams, cfg.peers, cfg.customers = list(ups), list(prs), list(custs)
     log.info("user %s marked AS%s as %s", who, asn, "a transit (expected upstream)" if role == "transit" else "a peer")
     msg = (f"AS{asn} is now one of your expected upstreams." if role == "transit" else f"AS{asn} is now listed as a peer.")
     return RedirectResponse(f"{back}?msg={quote(msg + ' Its warning closes by itself within a minute or two.')}",

@@ -12,7 +12,8 @@ start.
 | Prefixes | Every prefix you announce, IPv4 and IPv6, aggregates and more-specifics |
 | Expected upstreams | The ASes you buy transit from. Enables "expected upstream missing", "unexpected upstream" and the upstream-shift view. |
 | Peers | Networks you peer with rather than buy transit from (optional). Peers at your internet exchanges are found automatically (below); list private peers here. |
-| Owned space | Larger blocks you hold (optional). Announcements inside them that you don't monitor are flagged. |
+| Transit customers | Networks you sell transit to (optional). Your ASN in front of theirs in a path is expected, so their routes aren't reported as "your ASN in someone else's path". Every network after yours in the path must be listed, so add your customers' own customers if you carry them too; a customer passing you routes from its other providers or peers is still reported (a leak through you). In the config file: `customers = [...]` under `[monitor]`. |
+| Owned space | Larger blocks you hold (optional). Your ASN announcing prefixes inside them that you don't monitor is expected, so it isn't flagged. |
 | Probe targets | Addresses in your space that answer ping: used by Route Views ping/traceroute and as default RIPE Atlas targets |
 | Site name | Shown in the header and alert subjects |
 
@@ -62,10 +63,10 @@ Settings › Monitored network shows which exchanges PeeringDB lists for you, wi
 | Outage | warning / critical | Visibility below a % of the 24 h baseline for the sustain time; critical below half, unless Route Views still sees it ([Checking RIPE's data](#checking-ripes-data)). Route Views decides nothing when it normally holds fewer than five paths for the prefix |
 | Brief dip | info | Shorter than the sustain time |
 | Reachability loss | critical | Most RIPE Atlas probes got no reply from one of your addresses (needs Atlas) |
-| Expected upstream missing | warning | |
+| Expected upstream missing | warning | An expected upstream carries none of a prefix's paths for the sustain time (default: a minute) while the prefix is otherwise visible, so a BGP session reset that's over sooner isn't reported. An upstream that usually carries a good share of them and loses them all is an upstream-down event instead |
 | Upstream down | warning | One of your upstreams carries almost none of a prefix's paths (default: a tenth of its typical share) while you stay visible through the others. Says what changed behind it: which of its own upstreams stopped carrying you, which of its transits don't carry your prefix (transit filter check), and whether its own network is still reachable (RIPEstat). Replaces the upstream-shift alert for that move; triggers Route Views and Atlas checks |
 | Transit lost behind an upstream | info / warning | A network behind one of your upstreams stops carrying you on from it (your upstream lost one of its own providers, say) while the upstream itself stays up. Its RIS peers usually find another way in at once, so neither an outage nor an upstream shift shows it. Says where they went, and whether that network still carries you another way (then it may only prefer that way in now). Informational at first, a warning once it lasts (default: 5 minutes); one still gone after a day is closed as the new normal. Only a network that usually carries at least 10% of a prefix's RIS peers is watched. On by default: with many upstreams or peers it can be noisy, so its tick box (*Watch the networks behind your upstreams*) switches it off. An upstream that loses almost all of its paths is an upstream-down event instead |
-| Upstream shift | warning | A large share of peers moved between your upstreams within minutes; names the network behind your upstreams whose way to you changed ("AS64510 switched from via AS64520 to via AS64530"); triggers Route Views and Atlas checks |
+| Upstream shift | warning | A large share of peers moved between your upstreams within minutes; names the network behind your upstreams whose way to you changed ("AS64510 switched from via AS64520 to via AS64530"); triggers Route Views and Atlas checks. Only peers that left one upstream for another count: peers moving to or from your exchange peers (when a peer leak ends, say) have checks of their own |
 | Unexpected / new upstream | warning | A neighbor that's neither an expected upstream nor a peer |
 | New upstream chain | info | A transit → upstream combination seen for the first time |
 | Exchange peers lost | warning | Many of one exchange's peers stopped carrying a prefix at once (default: half of them); says how many still reach you through your transit and how many carry you nowhere now |
@@ -74,7 +75,7 @@ Settings › Monitored network shows which exchanges PeeringDB lists for you, wi
 | Origin hijack | critical | Another AS originates your prefix |
 | More-specific | warning / critical | Critical when another AS originates it |
 | Covering announcement | warning | |
-| Your ASN in someone else's path | warning | |
+| Your ASN in someone else's path | warning | Not for routes to your transit customers (every network after yours in the path is one listed under Transit customers) |
 | Unmonitored prefix from your ASN | warning | |
 | Transit not carrying you | info | An upstream's transit carries the upstream's routes straight from it but yours not at all, or only the long way round (through that upstream, but not straight from it): usually a prefix filter. One that reaches you another way, your own neighbour or a network behind another upstream of yours, is using its best route and isn't reported. A neighbour with an open "unexpected upstream" warning isn't judged until it's filed as a transit. A notice clears once the transit has been seen carrying you for 6 hours (*Clear a notice after*), not after a short good spell. One you know about and can't get fixed can be [marked as a known filter](#known-transit-filters) |
 | Registry problem / filter simulation / IRR / as-set change | info–critical | From the registry watch |

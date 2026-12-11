@@ -260,7 +260,8 @@ def _bgp(doc, d, nm):
         if not snap["groups"]:
             doc.para("No paths recorded at this moment.", color="muted")
         for g in snap["groups"]:
-            doc.para(f"via {nm(g['upstream'])} · {g['peers']} peers", font=pdf.BOLD, size=8.5, after=1)
+            doc.para(f"via {nm(g['upstream'])} · {g['peers']} peer{'' if g['peers'] == 1 else 's'}", font=pdf.BOLD,
+                     size=8.5, after=1)
             doc.pre("\n".join(f"{n:4d} ×  {p}" for p, n in g["paths"])
                     + (f"\n        (+{g['more']} more distinct paths)" if g["more"] else ""))
 

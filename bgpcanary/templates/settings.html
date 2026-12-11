@@ -197,7 +197,7 @@
     {% for r in tf_rows %}
     <tr><td>AS{{ r.upstream }} <span class="muted">{{ names.get(r.upstream, '') }}</span></td>
       <td>AS{{ r.transit }} <span class="muted">{{ names.get(r.transit, '') }}</span></td>
-      <td class="right">{{ r.ref }} peers</td><td class="right">{{ r.ours }} peers</td>
+      <td class="right">{{ r.ref }} peers</td><td class="right">{{ r.ours }} peer{{ 's' if r.ours != 1 }}</td>
       <td>{% if r.flag %}<span class="badge b-info">not carrying yours</span>{% if r.how == 'round' %} <span class="muted">carries them only via AS{{ r.via[0] }}, the long way round</span>{% endif %}{% elif r.known_list and r.how in ('round', 'never') %}{{ known.badge(r) }} <span class="muted">not carrying yours: not reported</span>{% elif r.ours %}<span class="badge b-ok">ok</span>{% if r.known_list %} {{ known.badge(r) }}{% endif %}{% elif r.how == 'direct' %}<span class="muted">your own neighbour: it has its own path to you</span>{% elif r.how == 'other' %}<span class="muted">reaches you via AS{{ r.via[0] }}{% if names.get(r.via[0]) %} {{ names.get(r.via[0]) }}{% endif %} instead</span>{% else %}<span class="muted">below threshold</span>{% endif %} {{ known.actions(r, r.upstream, '/settings') }}</td></tr>
     {% else %}<tr><td colspan="5" class="muted">No check has run yet. The first runs about 3 minutes after the service starts.</td></tr>{% endfor %}
   </table>

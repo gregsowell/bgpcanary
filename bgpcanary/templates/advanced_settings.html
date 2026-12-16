@@ -10,21 +10,21 @@
     <h2>{{ sec }}</h2>
     <div class="formgrid">
       {% for s in items %}
-      <label class="{{ 'span2' if s.kind in ('prefixes', 'hosts') }}">
+      <label class="{{ 'span2' if s.kind in ('prefixes', 'hosts', 'prefix_origins') }}" id="{{ s.attr }}">
         <span>{{ s.label }} {% if s.changed %}<span class="badge b-info">changed</span>{% endif %}</span>
         {% if s.kind == 'bool' %}
           <span style="color:var(--text)"><input type="checkbox" name="{{ s.attr }}" value="1" {{ 'checked' if s.value }}> enabled</span>
         {% elif s.kind == 'choice' %}
           <select name="{{ s.attr }}">{% for c in s.opts.choices %}<option value="{{ c }}" {{ 'selected' if c == s.value }}>{{ c }}</option>{% endfor %}</select>
-        {% elif s.kind in ('prefixes', 'hosts') %}
-          <textarea name="{{ s.attr }}" rows="{{ [s.value|length, 2]|max + 1 if s.kind == 'hosts' else 2 }}">{{ s.value|join('\n') }}</textarea>
+        {% elif s.kind in ('prefixes', 'hosts', 'prefix_origins') %}
+          <textarea name="{{ s.attr }}" rows="{{ [s.value|length, 2]|max + 1 if s.kind in ('hosts', 'prefix_origins') else 2 }}"{% if s.kind == 'prefix_origins' %} placeholder="198.51.100.128/25 AS64505"{% endif %}>{{ s.value|join('\n') }}</textarea>
         {% else %}
           <input name="{{ s.attr }}" value="{{ s.value }}" inputmode="decimal" {% if s.opts.min is defined %}data-min="{{ s.opts.min }}"{% endif %}>
         {% endif %}
         {% if s.opts.pct_of_baseline and baselines %}
         <span class="pct-example" data-attr="{{ s.attr }}" style="font-size:13px;color:var(--text)"></span>
         {% endif %}
-        <span style="font-size:12px">{{ s.opts.help }}{% if s.changed %} Config-file default: <code>{{ s.default|join(', ') if s.kind in ('prefixes', 'hosts') else s.default }}</code>.{% endif %}</span>
+        <span style="font-size:12px">{{ s.opts.help }}{% if s.changed %} Config-file default: <code>{{ (s.default|join(', ') or 'none') if s.kind in ('prefixes', 'hosts', 'prefix_origins') else s.default }}</code>.{% endif %}</span>
       </label>
       {% if s.attr == 'rv_servers' and rv_swaps %}
       <div class="span2" id="rv-replaced" style="font-size:13px">

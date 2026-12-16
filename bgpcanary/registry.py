@@ -17,7 +17,7 @@ import time
 
 import httpx
 
-from . import db, ripe
+from . import config, db, ripe
 
 log = logging.getLogger("bgpcanary.registry")
 IRR_HOST = "whois.radb.net"   # IRRd mirror of RADB, ARIN, LEVEL3, NTTCOM, ALTDB, RIPE, RPKI, ...
@@ -86,6 +86,43 @@ def _by(mnt):
     return f" (maintainer {mnt})" if mnt else ""
 
 
+def _asn(origin):
+    """A route object's origin as a number: "AS64500" -> 64500 (None for anything else)."""
+    m = re.fullmatch(r"AS(\d{1,10})", origin or "", re.I)
+    return int(m.group(1)) if m else None
+
+
+def _object_check(row, asn, allowed):
+    """What a route object for one of your prefixes (a row of the report's objects) says, as a check, or None: another
+    network's route object for the prefix or a more-specific of it conflicts, unless it's one of the allowed
+    more-specifics, {(prefix, asn)}. Marks the row allowed or not."""
+    route, origin, src, rel, p = row["route"], row["origin"], row["source"], row["rel"], row["prefix"]
+    row["allowed"] = rel == "more-specific" and (str(ipaddress.ip_network(route, strict=False)), _asn(origin)) in allowed
+    if row["allowed"]:   # (that AS may announce it: see Engine._anomaly_counts)
+        return {"name": "Route object for an allowed more-specific", "status": "pass",
+                "msg": f"{src} has route {route} with origin {origin}, which is allowed to announce it (Allowed "
+                       f"more-specifics, under Settings › Detection & data sources)",
+                "key": None, "severity": None, "detail": {}, "prefix": p}
+    if origin == f"AS{asn}" or rel not in ("exact", "more-specific"):
+        return None
+    if src == "RPKI":   # generated from a ROA: there's no maintainer, the ROA itself must change
+        m = re.search(r"Trust Anchor:\s*(\S+)", row["text"], re.I)
+        ta = m.group(1) if m else ""
+        msg = (f"RPKI ROA authorizes {origin} to originate {route}. The ROA"
+               f"{f' (trust anchor {ta.upper()})' if ta else ''} is turned into this route object "
+               f"automatically, so filters built from {origin}'s records accept {route} as {origin}'s "
+               f"space. If {origin} shouldn't originate it any more (for example you moved it to your "
+               f"own ASN), have the address holder remove that ROA in their RIR's RPKI portal; there is "
+               f"no IRR object to delete. If {origin} is meant to announce it too, this is expected.")
+    else:
+        msg = (f"{src} has route {route} with origin {origin}{_by(row['mnt'])}. Filters built from "
+               f"{origin}'s records will treat this as {origin}'s space; it can block or wrongly permit "
+               f"your route. Ask the maintainer to delete it.")
+    return {"name": "Conflicting route object", "status": "fail", "msg": msg,
+            "key": f"reg|conflict|{src}|{route}|{origin}", "severity": "warning", "detail": {"object": row["text"]},
+            "prefix": p}
+
+
 def _members(obj):
     v = obj.get("members", [])
     v = v if isinstance(v, list) else [v]
@@ -136,6 +173,7 @@ class RegistryWatch:
                                   "detail": detail or {}, "prefix": prefix})
 
         # 1. route objects covering our prefixes (exact, less- and more-specific), every registry
+        allowed = config.allowed_pairs(self.cfg.allowed_more_specifics)
         for p, net in nets.items():
             objs = _objects(_irrd_data(await self._q(f"!r{p},L", irrd=True)))
             objs += _objects(_irrd_data(await self._q(f"!r{p},M", irrd=True)))
@@ -154,24 +192,10 @@ class RegistryWatch:
                 rep["objects"].append(row)
                 if origin == f"AS{asn}" and rel == "exact" and src != "RPKI":
                     ours_ok.append(row)
-                if origin != f"AS{asn}" and rel in ("exact", "more-specific"):
-                    sev = "warning"
-                    if src == "RPKI":   # generated from a ROA: there's no maintainer, the ROA itself must change
-                        m = re.search(r"Trust Anchor:\s*(\S+)", o["_text"], re.I)
-                        ta = m.group(1) if m else ""
-                        msg = (f"RPKI ROA authorizes {origin} to originate {route}. The ROA"
-                               f"{f' (trust anchor {ta.upper()})' if ta else ''} is turned into this route object "
-                               f"automatically, so filters built from {origin}'s records accept {route} as {origin}'s "
-                               f"space. If {origin} shouldn't originate it any more (for example you moved it to your "
-                               f"own ASN), have the address holder remove that ROA in their RIR's RPKI portal; there is "
-                               f"no IRR object to delete. If {origin} is meant to announce it too, this is expected.")
-                    else:
-                        msg = (f"{src} has route {route} with origin {origin}{_by(row['mnt'])}. Filters built from "
-                               f"{origin}'s records will treat this as {origin}'s space; it can block or wrongly permit "
-                               f"your route. Ask the maintainer to delete it.")
-                    check("Conflicting route object", "fail", msg,
-                          key=f"reg|conflict|{src}|{route}|{origin}", severity=sev, prefix=p,
-                          detail={"object": o["_text"]})
+                c = _object_check(row, asn, allowed)
+                if c:   # (judged again when the allowed more-specifics change: _rejudge)
+                    row["check"] = len(rep["checks"])
+                    rep["checks"].append(c)
             if ours_ok:
                 bad = [r for r in ours_ok if r["rpki"] and r["rpki"] != "valid"]
                 check("Route object for your prefix", "warn" if bad else "pass",
@@ -298,7 +322,7 @@ class RegistryWatch:
     async def run(self):
         if self.running:
             return
-        conn, eng = self.svc.aconn, self.svc.engine
+        conn = self.svc.aconn
         if not enabled(self.cfg, conn):
             self.close_all()
             return
@@ -310,9 +334,42 @@ class RegistryWatch:
             self.running = False
             return
         self.running = False
+        self._rejudge(rep)   # (the allowed more-specifics may have changed on a page while the lookups ran)
         self.report, self.last_run = rep, rep["ts"]
         now = time.time()
-        # open/close problem events
+        self._sync_events(rep, now)
+        # change history (point FYI events); first run only records a baseline
+        prev = db.kv_get(conn, KV_SNAPSHOT)
+        snap = {"objects": {f"{o['source']}|{o['route']}|{o['origin']}": {"fp": o["fp"], "mnt": o["mnt"],
+                                                                         "text": o["text"]} for o in rep["objects"]},
+                # large unlisted holdings are summarised; don't track (or diff) thousands of objects
+                "foreign": ({f"{o['source']}|{o['route']}": o["text"] for o in rep["foreign"]}
+                            if len(rep["foreign"]) <= 200 else {}),
+                "assets": {f"{a['source']}|{a['name']}": a["fp"] for a in rep["assets"]}}
+        if prev:
+            self._diff(prev, snap, now)
+        db.kv_set(conn, KV_SNAPSHOT, snap)
+        conn.commit()
+
+    def _rejudge(self, rep):
+        """Judge a report's route objects again against the allowed more-specifics as they are now (no lookups)."""
+        allowed = config.allowed_pairs(self.cfg.allowed_more_specifics)
+        for row in rep["objects"]:
+            if row.get("check") is not None:
+                rep["checks"][row["check"]] = _object_check(row, self.cfg.asn, allowed)
+
+    def apply_allowed(self):
+        """After the allowed more-specifics changed on a page: judge the last check's route objects again, so the
+        Registry page agrees at once, and open or close their notices to match (quietly for one that's allowed
+        now). A check that's running judges its own when it's done."""
+        if self.running or not self.report or not enabled(self.cfg, self.svc.aconn):
+            return
+        self._rejudge(self.report)
+        self._sync_events(self.report, time.time())
+
+    def _sync_events(self, rep, now):
+        """Open an event for each problem the report has that isn't open yet, and close those it no longer has."""
+        eng = self.svc.engine
         current = {}
         for c in rep["checks"]:
             if c["key"]:
@@ -335,20 +392,12 @@ class RegistryWatch:
             eng.anomalies[key] = {"id": eid, "zero_since": None, "sev": c["severity"]}
         for key, a in open_now.items():
             if key not in current:
+                if eng.allowed_key(key):   # a route object of an allowed more-specific: nothing was fixed, no alert
+                    eng.close_quietly(key, now)
+                    continue
                 eng._close_event(a["id"], now)
                 del eng.anomalies[key]
-        # change history (point FYI events); first run only records a baseline
-        prev = db.kv_get(conn, KV_SNAPSHOT)
-        snap = {"objects": {f"{o['source']}|{o['route']}|{o['origin']}": {"fp": o["fp"], "mnt": o["mnt"],
-                                                                         "text": o["text"]} for o in rep["objects"]},
-                # large unlisted holdings are summarised; don't track (or diff) thousands of objects
-                "foreign": ({f"{o['source']}|{o['route']}": o["text"] for o in rep["foreign"]}
-                            if len(rep["foreign"]) <= 200 else {}),
-                "assets": {f"{a['source']}|{a['name']}": a["fp"] for a in rep["assets"]}}
-        if prev:
-            self._diff(prev, snap, now)
-        db.kv_set(conn, KV_SNAPSHOT, snap)
-        conn.commit()
+        eng.conn.commit()
 
     def _diff(self, prev, snap, now):
         eng, p0 = self.svc.engine, self.cfg.prefixes[0]

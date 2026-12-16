@@ -73,7 +73,7 @@ Settings › Monitored network shows which exchanges PeeringDB lists for you, wi
 | Peer leak | warning | A peer carries a prefix to at least 10% of RIS peers and three times its usual reach; triggers Route Views checks |
 | New peer | info | A peer at one of your exchanges (or a listed peer) carries a prefix for the first time |
 | Origin hijack | critical | Another AS originates your prefix |
-| More-specific | warning / critical | Critical when another AS originates it |
+| More-specific | warning / critical | Critical when another AS originates it. One that AS is allowed to announce isn't reported ([Allowed more-specifics](#allowed-more-specifics)) |
 | Covering announcement | warning | |
 | Your ASN in someone else's path | warning | Not for routes to your transit customers (every network after yours in the path is one listed under Transit customers) |
 | Unmonitored prefix from your ASN | warning | |
@@ -156,13 +156,44 @@ Settings page.
 
 ## Detection & data sources (Settings › Detection & data sources)
 
-Outage thresholds, the baseline window, bucket size, upstream-shift sensitivity, covering-prefix filters,
-check intervals, the **Route Views collectors** to poll, the polling and probe schedules, and how long raw
+Outage thresholds, the baseline window, bucket size, upstream-shift sensitivity, covering-prefix filters, the
+[allowed more-specifics](#allowed-more-specifics), check intervals, the **Route Views collectors** to poll, the polling and probe schedules, and how long raw
 updates are kept. Each setting is explained on the page.
 
 **Route Views limits.** Route Views allows about 100 telnet connections per collector per day from one IP
 address. bgpcanary keeps scheduled work under half of that, saves the rest for events, and pauses a collector
 for 24 h if it ever gets rate-limited. Keep the defaults unless you know you need more.
+
+### Allowed more-specifics
+
+A more-specific of one of your prefixes announced by another network is reported as critical, since that's what a
+hijack of part of your space looks like. Some are expected: space you've let a customer with its own AS announce, or a
+DDoS protection service announcing it while it cleans your traffic. List those under *Allowed more-specifics* (on this
+page, or in the More-specific row of Alert channels › What to alert on), one per line, the prefix and the AS allowed
+to originate it:
+
+```
+198.51.100.128/25 AS64505
+```
+
+Or press *Allow AS64505 to announce 198.51.100.128/25* on the event's page (admins); the event's alert says how. Then:
+
+- that prefix from that AS isn't reported, and its open events close without a "resolved" alert;
+- the same prefix from any other AS still is, and so is anything more specific, even from that AS: list each one you
+  allow;
+- the registry watch passes that AS's route object for it ("Route object for an allowed more-specific") instead of
+  reporting a conflicting route object, and the Registry page marks it *allowed*.
+
+Each must be a more-specific of one of your monitored prefixes; your own more-specifics are listed among your
+monitored prefixes instead. *Report it again* on the event's page takes one off, as does deleting its line here.
+
+The config file can list them too, under `[detection]`. As with this page's other settings, a list saved here takes
+the config file's place:
+
+```toml
+[detection]
+allowed_more_specifics = ["198.51.100.128/25 AS64505"]
+```
 
 ### Collectors that stop working
 

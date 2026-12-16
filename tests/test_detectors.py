@@ -154,6 +154,77 @@ def test_a_more_specific_from_your_own_network_is_a_warning(make):
     assert (ev["kind"], ev["severity"]) == ("more_specific", "warning")
     assert ev["title"] == f"More-specific 192.0.2.128/25 of {P1} originated by AS{ME} (2 peers)"
     assert s.eng.visible(P1) == 20                  # (and it isn't counted as 192.0.2.0/24 being seen)
+    assert "note" not in json.loads(ev["detail"])   # (nothing to allow: list it as one of yours)
+
+
+# A more-specific another network may announce: space you've let a customer with its own AS announce, or a DDoS
+# protection service (the allowed more-specifics; how they're written and saved is in test_allowed_more_specifics.py).
+ALLOWED = [f"192.0.2.0/25 AS{OTHER}"]
+
+
+def test_a_more_specific_alert_says_how_to_allow_it(make):
+    s = make()
+    hear(s, T0 + 605, {X1: [65003, OTHER]}, "192.0.2.0/25")
+    s.eng.tick(T0 + 630)
+    (ev,) = events(s)
+    assert json.loads(ev["detail"])["note"] == (
+        f"If AS{OTHER} may announce 192.0.2.0/25 (space you've let a customer with its own AS announce, or a DDoS "
+        f"protection service), allow it on this event's page: 192.0.2.0/25 from AS{OTHER} isn't reported again, while "
+        f"any other AS announcing it still is.")
+
+
+def test_a_more_specific_another_network_is_allowed_to_announce_isnt_reported(make):
+    s = make(allowed_more_specifics=ALLOWED)
+    hear(s, T0 + 605, {X1: [65003, OTHER], X2: [65004, T2, OTHER]}, "192.0.2.0/25")
+    s.eng.tick(T0 + 1800)
+    assert events(s) == []
+    assert len(s.eng.rib["192.0.2.0/25"]) == 2      # (still tracked: its routes are on the BGP data pages)
+
+
+@pytest.mark.parametrize("prefix, origin", [("192.0.2.0/25", STRANGER), ("192.0.2.0/26", OTHER)],
+                         ids=["the same prefix from another AS", "a more-specific of it from that AS"])
+def test_only_that_prefix_from_that_as_is_allowed(make, prefix, origin):
+    s = make(allowed_more_specifics=ALLOWED)
+    hear(s, T0 + 605, {X1: [65003, origin]}, prefix)
+    s.eng.tick(T0 + 630)
+    (ev,) = events(s)
+    assert (ev["kind"], ev["severity"], ev["prefix"]) == ("more_specific", "critical", prefix)
+
+
+def test_an_allowed_more_specific_matches_however_its_written(make):
+    s = make(prefixes=[P1, "2001:db8::/32"], allowed_more_specifics=[f"2001:DB8:0:100::/56 AS{OTHER}"])
+    hear(s, T0 + 605, {X1: [65003, OTHER]}, "2001:db8:0:100::/56")
+    hear(s, T0 + 605, {X2: [65004, OTHER]}, "2001:db8:0:200::/56")
+    s.eng.tick(T0 + 900)
+    assert [e["prefix"] for e in events(s, "more_specific")] == ["2001:db8:0:200::/56"]
+
+
+def test_allowing_an_open_more_specific_closes_it_without_a_resolved_alert(make):
+    s = make()
+    hear(s, T0 + 605, {X1: [65003, OTHER]}, "192.0.2.0/25")
+    s.eng.tick(T0 + 630)
+    s.cfg.allowed_more_specifics = ALLOWED          # (saved on a page: read at the next check, no restart)
+    s.eng.tick(T0 + 660)
+    (ev,) = events(s)
+    assert (ev["end_ts"], phases(s, ev)) == (T0 + 660, ["open"])
+    s.eng.tick(T0 + 1800)
+    assert len(events(s)) == 1                      # (and it doesn't open again)
+
+
+def test_the_page_that_allows_one_closes_its_events_at_once(make):
+    s = make()
+    hear(s, T0 + 605, {X1: [65003, OTHER]}, "192.0.2.0/25")
+    hear(s, T0 + 605, {X2: [65004, STRANGER]}, "192.0.2.128/25")
+    s.eng.tick(T0 + 630)
+    # the registry watch's notice about the same pair's route object (registry.py keys it this way)
+    key = f"reg|conflict|RADB|192.0.2.0/25|AS{OTHER}"
+    eid = s.eng._new_event("registry", "warning", P1, T0 + 640, f"RADB has route 192.0.2.0/25 with origin AS{OTHER}",
+                           {"ext_key": key})
+    s.eng.anomalies[key] = {"id": eid, "zero_since": None, "sev": "warning"}
+    s.cfg.allowed_more_specifics = ALLOWED
+    assert s.eng.close_allowed(now=T0 + 650) == 2
+    assert [(e["prefix"], e["end_ts"], phases(s, e)) for e in events(s)] == [
+        ("192.0.2.0/25", T0 + 650, ["open"]), ("192.0.2.128/25", None, ["open"]), (P1, T0 + 650, ["open"])]
 
 
 # ------------------------------------------------------------------------------------------------ covering prefixes

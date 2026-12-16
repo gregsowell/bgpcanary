@@ -75,6 +75,7 @@ class Config:
     registry_minutes: int
     covering_ignore: list
     covering_min_length: int
+    allowed_more_specifics: list   # "198.51.100.128/25 AS64505": a more-specific of yours that AS may originate
     control_prefixes: list   # well-known prefixes of other networks: RIS losing them too = a RIPE data problem
     raw_retention_days: int
     rv_configured: list      # the Route Views collectors as configured (the file, or Settings): read rv_servers
@@ -153,6 +154,77 @@ def _valid_prefixes(items, what, where="saved settings"):
     return out
 
 
+def _allowed_word(w):
+    return "prefix" if "/" in w else "asn" if re.fullmatch(r"(?:AS)?\d{1,10}", w, re.I) else None
+
+
+def _is_address(w):
+    try:
+        ipaddress.ip_address(w)
+        return True
+    except ValueError:
+        return False
+
+
+def parse_allowed(text):
+    """Allowed more-specifics as typed: each a more-specific of your prefix and the AS allowed to originate it,
+    "198.51.100.128/25 AS64505" (or "64505" without the AS, the AS first, "198.51.100.128/25 from AS64505"), separated
+    by new lines, commas or semicolons. Returns [(prefix, asn), ...], normalized and without repeats; ValueError, saying
+    which, for anything that isn't one."""
+    words = [w for w in re.split(r"[\s,;]+", str(text or "")) if w and w.lower() not in ("from", "by")]
+    out = []
+    for i in range(0, len(words), 2):
+        pair = words[i:i + 2]
+        kinds = [_allowed_word(w) for w in pair]
+        if None in kinds:
+            bad = pair[kinds.index(None)]
+            if _is_address(bad):
+                raise ValueError(f"{bad} needs its prefix length, like the /25 in 198.51.100.128/25")
+            raise ValueError(f"{bad[:60]!r} isn't a prefix or an AS number")
+        if len(pair) < 2 or kinds[0] == kinds[1]:
+            w = pair[0]
+            if kinds[0] == "prefix":
+                raise ValueError(f"{w[:60]} needs the AS allowed to originate it, e.g. {w[:60]} AS64505")
+            raise ValueError(f"AS{re.sub(r'(?i)^AS', '', w)} needs the prefix it may originate, e.g. "
+                             f"198.51.100.128/25 AS{re.sub(r'(?i)^AS', '', w)}")
+        p, a = pair if kinds[0] == "prefix" else pair[::-1]
+        try:
+            p = normalize_prefix(p)
+        except ValueError:
+            raise ValueError(f"{p[:60]!r} isn't a prefix") from None
+        n = int(re.sub(r"(?i)^AS", "", a))
+        if not 0 < n < 2 ** 32:
+            raise ValueError(f"{a!r} isn't an AS number")
+        if (p, n) not in out:
+            out.append((p, n))
+    return out
+
+
+def allowed_pairs(entries):
+    """The allowed more-specifics as {(prefix, asn)}, from their saved form (a list of "198.51.100.128/25 AS64505")."""
+    out = set()
+    for s in entries or ():
+        try:
+            out.update(parse_allowed(s))
+        except ValueError:
+            pass
+    return out
+
+
+def _valid_allowed(items, where):
+    """Allowed more-specifics from the config file: keep the valid entries and log the rest, as for covering_ignore (a
+    mistyped one only means that more-specific is still reported)."""
+    out = []
+    for x in [items] if isinstance(items, str) else list(items):
+        try:
+            for p, a in parse_allowed(x):
+                if f"{p} AS{a}" not in out:
+                    out.append(f"{p} AS{a}")
+        except ValueError as ex:
+            logging.getLogger("bgpcanary.config").warning("ignoring invalid allowed more-specific in %s: %s", where, ex)
+    return out
+
+
 # Monitoring settings edited in the web UI (kv "monitor_settings") override [monitor] / probe targets /
 # site name from the config file. They take effect on the service restart that saving triggers.
 MONITOR_KV = "monitor_settings"
@@ -181,7 +253,8 @@ def apply_monitor_settings(cfg, data: dict | None) -> None:
 
 # Detection / data-source tuning edited in the web UI (kv "tuning_settings"). Everything except the bootstrap
 # settings (db_path, listen address/port, secret key) can be changed there; the config file only supplies
-# defaults. Each entry: attribute, section, label, kind, options. kinds: int, float, bool, choice, prefixes, hosts
+# defaults. Each entry: attribute, section, label, kind, options. kinds: int, float, bool, choice, prefixes, hosts,
+# prefix_origins (prefix and AS pairs)
 TUNING_KV = "tuning_settings"
 TUNING = [
     ("outage_threshold_pct", "Outage detection", "Declare an outage below (% of normal visibility)", "float",
@@ -260,6 +333,12 @@ TUNING = [
                                    "not a covering hijack."}),
     ("covering_ignore", "Hijack and leak detection", "Covering prefixes to ignore", "prefixes",
      {"help": "Known aggregates that contain your space (e.g. your provider's block), one per line."}),
+    ("allowed_more_specifics", "Hijack and leak detection", "Allowed more-specifics", "prefix_origins",
+     {"help": "More-specifics of your prefixes that another network may announce, one per line: the prefix and the AS "
+              "allowed to originate it, e.g. 198.51.100.128/25 AS64505 (space you've let a customer with its own AS "
+              "announce, or a DDoS protection service). That prefix from that AS isn't reported, nor is its route "
+              "object in the registry watch. The same prefix from any other AS still is, and so is anything more "
+              "specific. A more-specific event's page can add it in one click."}),
     ("max_unmonitored", "Hijack and leak detection", "Max unmonitored prefixes to track", "int",
      {"min": 10, "max": 5000, "help": "Cap on prefixes your ASN appears in but you don't monitor. Protects "
                                       "large networks from flooding the database."}),
@@ -359,6 +438,9 @@ def coerce_tuning(attr, kind, opts, value):
     elif kind == "prefixes":
         items = value if isinstance(value, list) else re.split(r"[\s,;]+", value or "")
         return [normalize_prefix(x) for x in items if x]
+    elif kind == "prefix_origins":   # (pairs: "198.51.100.128/25 AS64505", see parse_allowed)
+        text = "\n".join(str(x) for x in value) if isinstance(value, list) else value
+        return [f"{p} AS{a}" for p, a in parse_allowed(text)]
     elif kind == "hosts":
         items = value if isinstance(value, list) else re.split(r"[\s,;]+", value or "")
         out = [x.strip().lower() for x in items if x.strip()]
@@ -442,7 +524,8 @@ ALERT_TYPES = [
      "desc": "Another AS originates one of your prefixes.", "tuning": []},
     {"kind": "more_specific", "group": "Hijacks and leaks", "name": "More-specific announcement",
      "sev": ("warning", "critical"),
-     "desc": "A more-specific of your prefix is announced (critical when another AS originates it).", "tuning": []},
+     "desc": "A more-specific of your prefix is announced (critical when another AS originates it). Not for one that AS "
+             "is allowed to announce.", "tuning": ["allowed_more_specifics"]},
     {"kind": "covering_prefix", "group": "Hijacks and leaks", "name": "Covering announcement", "sev": ("warning",),
      "desc": "A shorter prefix covering your space is announced by someone else.",
      "tuning": ["covering_min_length", "covering_ignore"]},
@@ -713,6 +796,7 @@ def _load(path):
         registry_minutes=int(det.get("registry_minutes", 60)),
         covering_ignore=_valid_prefixes(det.get("covering_ignore", []), "covering prefix to ignore", "the config file"),
         covering_min_length=int(det.get("covering_min_length", 8)),
+        allowed_more_specifics=_valid_allowed(det.get("allowed_more_specifics", []), "the config file"),
         control_prefixes=[normalize_prefix(x) for x in det.get("control_prefixes", CONTROL_DEFAULT)],
         raw_retention_days=int(raw.get("storage", {}).get("raw_retention_days", 365)),
         rv_configured=list(rv.get("servers", ["route-views.routeviews.org"])),

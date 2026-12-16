@@ -1,0 +1,26 @@
+{# A more-specific of your prefix that another AS originates: is it allowed to? Admins add the pair to the allowed
+   more-specifics here (config.parse_allowed): that prefix from that AS isn't reported again, while the same prefix from
+   any other AS, or anything more specific, still is. Needs am (web.allowed_panel) and back. #}
+{% set al %}AS{{ am.asn }}{% if am.name %} {{ am.name }}{% endif %}{% endset %}
+<div class="panel" id="allowed-more-specific">
+  {% if am.allowed %}
+  <h2>An allowed more-specific <span class="badge b-info">not reported</span></h2>
+  <p style="margin-top:0">{{ al }} may announce {{ am.prefix }}: it's on your allowed more-specifics, so it isn't reported, nor is its route object in the registry watch. The same prefix from any other AS still is, and so is anything more specific. They're all listed under Settings › <a href="/settings/advanced#allowed_more_specifics">Detection &amp; data sources</a>.</p>
+  {% if is_admin %}
+  <form method="post" action="/settings/allowed-more-specifics/remove" class="toolbar" style="margin:0" data-confirm="Report {{ am.prefix }} from AS{{ am.asn }} again? If it's still announced, an event opens within a minute." onsubmit="return confirm(this.dataset.confirm)">
+    <input type="hidden" name="prefix" value="{{ am.prefix }}"><input type="hidden" name="asn" value="{{ am.asn }}"><input type="hidden" name="back" value="{{ back }}">
+    <button type="submit">Report it again</button>
+  </form>
+  {% endif %}
+  {% else %}
+  <h2>Is {{ al }} allowed to announce {{ am.prefix }}?</h2>
+  <p style="margin-top:0">If it's space you've let {{ al }} announce (a customer with its own AS, or a DDoS protection service, say), add it to your allowed more-specifics. {{ am.prefix }} from {{ al }} isn't reported again, nor is its route object in the registry watch{% if not ev.end_ts %}, and this event closes without a “resolved” alert{% endif %}. The same prefix from any other AS still is, and so is anything more specific.</p>
+  {% if is_admin and am.fits %}
+  <form method="post" action="/settings/allowed-more-specifics" class="toolbar" style="margin:0">
+    <input type="hidden" name="prefix" value="{{ am.prefix }}"><input type="hidden" name="asn" value="{{ am.asn }}"><input type="hidden" name="back" value="{{ back }}">
+    <button type="submit" class="primary">Allow {{ al }} to announce {{ am.prefix }}</button>
+  </form>
+  {% elif is_admin %}<p class="muted" style="margin-bottom:0">{{ am.prefix }} isn't a more-specific of your monitored prefixes any more, so there's nothing to allow.</p>
+  {% else %}<p class="muted" style="margin-bottom:0">An admin can allow it here.</p>{% endif %}
+  {% endif %}
+</div>

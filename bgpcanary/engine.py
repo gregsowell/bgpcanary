@@ -15,7 +15,7 @@ import time
 from collections import deque
 from dataclasses import dataclass
 
-from . import db, paths
+from . import config, db, paths
 from .peering import Peering
 
 log = logging.getLogger("bgpcanary.engine")
@@ -279,6 +279,43 @@ class Engine:
             return False
         rest = path[len(path) - path[::-1].index(self.asn):]
         return bool(rest) and all(a in cust for a in rest)
+
+    def _allowed(self):
+        """The allowed more-specifics, {(prefix, asn)}: a more-specific of yours that another network may announce
+        (Settings, or [detection] allowed_more_specifics). Read on every check, so a change applies at once."""
+        return config.allowed_pairs(self.cfg.allowed_more_specifics)
+
+    def allowed_key(self, key, allowed=None):
+        """Whether an open anomaly is about a more-specific that its origin is now allowed to announce: a route
+        ("more_specific|prefix|asn") or a registry watch's route object ("reg|conflict|source|route|ASn")."""
+        allowed = self._allowed() if allowed is None else allowed
+        parts = key.split("|")
+        try:
+            if allowed and parts[0] == "more_specific" and len(parts) == 3:
+                return (_norm(parts[1]), int(parts[2])) in allowed
+            if allowed and parts[:2] == ["reg", "conflict"] and len(parts) == 5:
+                return (_norm(parts[3]), int(parts[4].upper().removeprefix("AS"))) in allowed
+        except ValueError:
+            pass
+        return False
+
+    def close_quietly(self, key, now):
+        """Close an open anomaly's event without a "resolved" alert. Returns 1 if there was one to close."""
+        a = self.anomalies.pop(key, None)
+        if not a or a.get("id") is None:
+            return 0
+        self.conn.execute("UPDATE events SET end_ts=MAX(?, start_ts) WHERE id=? AND end_ts IS NULL", (now, a["id"]))
+        self.conn.commit()
+        return 1
+
+    def close_allowed(self, now=None):
+        """Close the open events about more-specifics that their origin is now allowed to announce (routes, and the
+        registry watch's route objects) without a "resolved" alert: nothing was fixed, the origin was allowed. The
+        checks do this on their next pass anyway; a page that changed the list calls it to answer at once. Returns how
+        many it closed."""
+        now = time.time() if now is None else now
+        allowed = self._allowed()
+        return sum(self.close_quietly(k, now) for k in list(self.anomalies) if self.allowed_key(k, allowed))
 
     def _parent(self, prefix):
         cache = self.__dict__.setdefault("_parent_cache", {})
@@ -618,6 +655,7 @@ class Engine:
         """Returns {key: (kind, severity, prefix, title, count, first_ts, detail)}."""
         out = {}
         exp = set(self.cfg.expected_upstreams)
+        allowed = self._allowed()
         for prefix, table in self.rib.items():
             if prefix in self.controls:
                 continue
@@ -637,8 +675,13 @@ class Engine:
                         items.append(("unexpected_upstream", "warning",
                                       f"{prefix} seen via unexpected upstream AS{up}"))
                 elif parent:
-                    sev = "warning" if org == self.asn else "critical"
-                    items.append(("more_specific", sev, f"More-specific {prefix} of {parent} originated by AS{org}"))
+                    # (one another network is allowed to announce, the allowed more-specifics, isn't news)
+                    if org != self.asn and not (allowed and (_norm(prefix), org) in allowed):
+                        items.append(("more_specific", "critical",
+                                      f"More-specific {prefix} of {parent} originated by AS{org}"))
+                    elif org == self.asn:
+                        items.append(("more_specific", "warning",
+                                      f"More-specific {prefix} of {parent} originated by AS{org}"))
                 elif org == self.asn:
                     if not self._owned(ipaddress.ip_network(prefix, strict=False)):
                         items.append(("unexpected_prefix", "warning",
@@ -667,6 +710,11 @@ class Engine:
                     else:
                         out[key] = [kind, sev, prefix, title, 1, e.ts,
                                     {"key": key, "example_path": e.path, "collector": coll, "peer": peer}]
+                        if kind == "more_specific" and org != self.asn:
+                            out[key][6]["note"] = (
+                                f"If AS{org} may announce {prefix} (space you've let a customer with its own AS "
+                                f"announce, or a DDoS protection service), allow it on this event's page: {prefix} from "
+                                f"AS{org} isn't reported again, while any other AS announcing it still is.")
         # Many hits of the same broad kind -> one summary event instead of one per prefix
         advice = {"unexpected_prefix": "If these are yours, list them as monitored prefixes or under 'Other address "
                                        "space you hold' in Settings > Monitoring.",
@@ -741,8 +789,12 @@ class Engine:
                 title = f"{title} ({n} peer{'' if n == 1 else 's'})"
             eid = self._new_event(kind, sev, prefix, first, title, detail)
             self.anomalies[key] = {"id": eid, "zero_since": None, "sev": sev}
+        allowed = self._allowed()
         for key, a in list(self.anomalies.items()):
             if key in counts or key.startswith(("tf|", "reg|", "shift|", "xl|", "pl|", "ud|", "tl|")):   # managed elsewhere
+                continue
+            if self.allowed_key(key, allowed):   # allowed since it opened: nothing was fixed, so no "resolved" alert
+                self.close_quietly(key, now)
                 continue
             if a["zero_since"] is None:
                 a["zero_since"] = now
@@ -1446,6 +1498,22 @@ def _between(a, b):
     gained = sum(max(0, n - a.get(u, 0)) for u, n in b.items())
     lost = sum(max(0, n - b.get(u, 0)) for u, n in a.items())
     return min(gained, lost)
+
+
+_NORM = {}
+
+
+def _norm(prefix):
+    """A prefix as config.normalize_prefix writes it (as RIS does), to match the allowed more-specifics however either
+    was written. One that isn't a plain prefix comes back as it was: it matches none, and the checks go on."""
+    if prefix not in _NORM:
+        if len(_NORM) > 10000:
+            _NORM.clear()
+        try:
+            _NORM[prefix] = config.normalize_prefix(prefix)
+        except ValueError:
+            _NORM[prefix] = prefix
+    return _NORM[prefix]
 
 
 def _span(sec):

@@ -908,6 +908,7 @@ async def event_page(request: Request, eid: int, msg: str = "", err: int = 0):
     nb = event_neighbour(ev)
     nb_info = neighbour_info(conn, nb) if nb else None
     kf = known_panel(conn, ev)
+    am = allowed_panel(conn, ev)
     in_maint = maintenance.covering(conn, ev["start_ts"])
     waiting = conn.execute("SELECT * FROM alert_queue WHERE event_id=? ORDER BY created", (eid,)).fetchall()
     conn.close()
@@ -915,7 +916,7 @@ async def event_page(request: Request, eid: int, msg: str = "", err: int = 0):
                   in_maint=in_maint, waiting=waiting,
                   win_start=win_start, win_end=win_end, atlas_msms=atlas_msms,
                   atlas_target=base["target"] if base else None, evd=ev_data, compare_all=",".join(svc.atlas.targets()),
-                  nb=nb_info, kf=kf, back=f"/events/{eid}", msg=msg, err=err, shown_prefix=shown,
+                  nb=nb_info, kf=kf, am=am, back=f"/events/{eid}", msg=msg, err=err, shown_prefix=shown,
                   chart_prefix=charted, kind_names=KIND_NAMES)
 
 
@@ -2032,6 +2033,122 @@ async def known_filter_remove(request: Request, kid: str, back: str = Form("")):
                              f"opens after two checks in a row.")
 
 
+# ------------------------------------------------------------------------- allowed more-specifics (config.parse_allowed)
+ALLOWED_BACK = re.compile(r"/events/\d+|/settings/advanced|/settings/alerts|/registry")
+
+
+def allowed_problems(entries):
+    """What's wrong with allowed more-specifics as saved ("198.51.100.128/25 AS64505"): each must be a more-specific of
+    one of your monitored prefixes, from another network (one of your own belongs among your monitored prefixes)."""
+    mons = [ipaddress.ip_network(p) for p in cfg.prefixes]
+    out = []
+    for s in entries:
+        for p, a in config.parse_allowed(s):
+            net = ipaddress.ip_network(p)
+            if a == cfg.asn:
+                out.append(f"AS{a} is your own ASN: list {p} as one of your monitored prefixes instead")
+            elif p in cfg.prefixes:
+                out.append(f"{p} is one of your monitored prefixes, not a more-specific of one")
+            elif not any(net.version == m.version and net.subnet_of(m) for m in mons):
+                out.append(f"{p} isn't a more-specific of any of your monitored prefixes")
+    return out
+
+
+def allowed_panel(conn, ev):
+    """A more-specific that another AS originates: may it? (_allowed_more_specific.html): the prefix, the AS, named,
+    whether that pair is on the allowed more-specifics now, and whether it can be (`fits`). None for other events."""
+    if ev["kind"] != "more_specific":
+        return None
+    d = json.loads(ev["detail"] or "{}")
+    parts = str(d.get("key") or "").split("|")
+    try:
+        asn = int(parts[2]) if len(parts) == 3 else int((d.get("example_path") or [])[-1])
+        prefix = config.normalize_prefix(ev["prefix"])
+    except (ValueError, IndexError, TypeError):
+        return None
+    if asn == cfg.asn:
+        return None
+    return {"prefix": prefix, "asn": asn, "name": names(conn, [asn]).get(asn, ""),
+            "allowed": (prefix, asn) in config.allowed_pairs(cfg.allowed_more_specifics),
+            "fits": not allowed_problems([f"{prefix} AS{asn}"])}
+
+
+def _save_allowed(entries):
+    """Save the allowed more-specifics (with the other detection settings) and apply them at once: the checks read the
+    list on every pass, so no restart."""
+    saved = dict(db.kv_get(svc.aconn, config.TUNING_KV, {}) or {})
+    saved["allowed_more_specifics"] = list(entries)
+    db.kv_set(svc.aconn, config.TUNING_KV, saved)
+    svc.aconn.commit()
+    cfg.allowed_more_specifics = list(entries)
+
+
+def _apply_allowed():
+    """The allowed more-specifics changed: close the open events they now cover without a "resolved" alert, and judge
+    the Registry page's route objects again (no lookups). Returns how many events were closed."""
+    closed = svc.engine.close_allowed()
+    svc.registry.apply_allowed()
+    return closed
+
+
+def _allowed_back(back, msg, err=False):
+    back = back if ALLOWED_BACK.fullmatch(back or "") else "/settings/advanced"
+    return RedirectResponse(f"{back}?msg={quote(msg)}" + ("&err=1" if err else ""), status_code=303)
+
+
+def _one_pair(prefix, asn):
+    pairs = config.parse_allowed(f"{prefix} {asn}")
+    if len(pairs) != 1:
+        raise ValueError("give one prefix and one AS")
+    return pairs[0]
+
+
+@app.post("/settings/allowed-more-specifics")
+async def allowed_more_specific_add(request: Request, prefix: str = Form(""), asn: str = Form(""),
+                                    back: str = Form("")):
+    """One click from a more-specific event's page: AS`asn` may announce `prefix`, an allowed more-specific. It isn't
+    reported from now on, as a route or as the registry watch's route object, and its open events close without a
+    "resolved" alert. The same prefix from any other AS still is."""
+    who = admin(request)
+    try:
+        p, a = _one_pair(prefix, asn)
+        problems = allowed_problems([f"{p} AS{a}"])
+        if problems:
+            raise ValueError(problems[0])
+    except ValueError as ex:
+        return _allowed_back(back, f"Not saved: {ex}.", err=True)
+    entries = list(cfg.allowed_more_specifics)
+    if (p, a) not in config.allowed_pairs(entries):
+        entries.append(f"{p} AS{a}")
+        _save_allowed(entries)
+    closed = _apply_allowed()
+    log.info("user %s allowed AS%s to announce %s (allowed more-specifics)", who, a, p)
+    msg = f"Saved: AS{a} may announce {p}, so it isn't reported any more. The same prefix from any other AS still is."
+    if closed:
+        msg += f" {closed} open event{'s were' if closed > 1 else ' was'} closed without a “resolved” alert."
+    return _allowed_back(back, msg)
+
+
+@app.post("/settings/allowed-more-specifics/remove")
+async def allowed_more_specific_remove(request: Request, prefix: str = Form(""), asn: str = Form(""),
+                                       back: str = Form("")):
+    """Take a pair off the allowed more-specifics (the list under Settings › Detection & data sources has them all):
+    reported again while it's announced."""
+    who = admin(request)
+    try:
+        p, a = _one_pair(prefix, asn)
+    except ValueError as ex:
+        return _allowed_back(back, f"Not removed: {ex}.", err=True)
+    entries = [s for s in cfg.allowed_more_specifics if (p, a) not in config.allowed_pairs([s])]
+    if len(entries) == len(cfg.allowed_more_specifics):
+        return _allowed_back(back, f"Not removed: {p} from AS{a} isn't on the list (any more).", err=True)
+    _save_allowed(entries)
+    _apply_allowed()   # (the route is reported again by the next check; the registry's route object at once)
+    log.info("user %s took AS%s announcing %s off the allowed more-specifics", who, a, p)
+    return _allowed_back(back, f"Removed: {p} from AS{a} is reported again. If AS{a} still announces it, an event "
+                               f"opens within a minute.")
+
+
 # ---------------------------------------------------------------------- monitoring settings (admins)
 STARTED = time.time()
 
@@ -2271,6 +2388,7 @@ async def advanced_settings_save(request: Request):
         problems.append("The recovery level must be at or above the outage threshold")
     if not data.get("rv_servers"):
         problems.append("List at least one Route Views collector")
+    problems += [f"Allowed more-specifics: {x}" for x in allowed_problems(data.get("allowed_more_specifics") or [])]
     import ipaddress
     mine = [ipaddress.ip_network(x, strict=False) for x in list(cfg.prefixes) + list(cfg.owned_space)]
     for c in data.get("control_prefixes") or []:
@@ -2413,6 +2531,7 @@ async def alert_settings_types(request: Request):
                 problems.append(f"{label}: {ex}")
     if tuning.get("recover_threshold_pct", 100) < tuning.get("outage_threshold_pct", 0):
         problems.append("The recovery level must be at or above the outage threshold")
+    problems += [f"Allowed more-specifics: {x}" for x in allowed_problems(tuning.get("allowed_more_specifics") or [])]
     if problems:   # show the form again with everything that was typed
         return await _alert_settings(request, "Not saved: " + "; ".join(problems), 1, form=f)
     d = config.alert_settings_dict(cfg)
@@ -2423,6 +2542,7 @@ async def alert_settings_types(request: Request):
     db.kv_set(svc.aconn, config.TUNING_KV, saved)
     svc.aconn.commit()
     config.apply_tuning(cfg, saved)   # these thresholds are read live; no restart needed
+    _apply_allowed()                  # (events about more-specifics allowed just now: closed without an alert)
     for name, mod, run in (("transit", transit, svc.transit), ("registry", registry, svc.registry)):
         want = f.get("check_" + name) == "1"
         if want != mod.enabled(cfg, svc.aconn):

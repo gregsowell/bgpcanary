@@ -69,6 +69,9 @@ registry_watch = true
 registry_minutes = 60
 # Covering (less-specific) announcements to ignore, e.g. a provider aggregate you know about
 covering_ignore = []
+# More-specifics of yours that another network may announce (a customer with its own AS, a DDoS protection
+# service): "198.51.100.128/25 AS64505". Not reported from that AS; from any other AS, still critical.
+allowed_more_specifics = []
 # Ignore covering announcements shorter than this (0.0.0.0/0 default routes leaked into RIS feeds, etc.)
 covering_min_length = 8
 # Other networks' prefixes, watched like yours: if RIS loses most of them at the same moment as yours,

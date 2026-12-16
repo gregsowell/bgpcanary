@@ -6,6 +6,16 @@ anything, and major releases may need you to read the notes before upgrading.
 
 ## [Unreleased]
 
+## [1.7.16] - 2026-12-16
+
+### Added
+- **Allowed more-specifics: a sub-prefix another network may announce isn't reported** ([#15](https://github.com/gregsowell/bgpcanary/issues/15)). A more-specific of your prefix from another AS is reported as critical, since that's what a hijack of part of your space looks like, and the only way to quiet one you'd agreed to was to turn more-specific alerts off altogether. Now list it under Settings › Detection & data sources (*Allowed more-specifics*, also in the More-specific row of Alert channels › What to alert on), one per line, the prefix and the AS allowed to originate it: `198.51.100.128/25 AS64505`. Space you've let a customer with its own AS announce, say, or a DDoS protection service. Admins can also press *Allow AS64505 to announce 198.51.100.128/25* on the event's page, and the alert says how. Then:
+  - that prefix from that AS isn't reported, and its open events close without a "resolved" alert;
+  - the same prefix from any other AS still is, and so is anything more specific;
+  - the registry watch no longer reports that AS's route object for it as a conflicting route object, and the Registry page marks it *allowed*.
+
+  The config file can list them too, as `allowed_more_specifics = [...]` under `[detection]`. See [Allowed more-specifics](docs/CONFIGURATION.md#allowed-more-specifics).
+
 ## [1.7.15] - 2026-12-11
 
 ### Added
@@ -587,7 +597,8 @@ First public release.
 - Admin and viewer roles; all settings in the web UI.
 - Installer for Rocky / AlmaLinux / RHEL 9 and 10, `bgpcanary-update` with backups and rollback, `bgpcanary-uninstall`, and an in-app update notice.
 
-[Unreleased]: https://github.com/gregsowell/bgpcanary/compare/v1.7.15...HEAD
+[Unreleased]: https://github.com/gregsowell/bgpcanary/compare/v1.7.16...HEAD
+[1.7.16]: https://github.com/gregsowell/bgpcanary/compare/v1.7.15...v1.7.16
 [1.7.15]: https://github.com/gregsowell/bgpcanary/compare/v1.7.14...v1.7.15
 [1.7.14]: https://github.com/gregsowell/bgpcanary/compare/v1.7.13...v1.7.14
 [1.7.13]: https://github.com/gregsowell/bgpcanary/compare/v1.7.12...v1.7.13

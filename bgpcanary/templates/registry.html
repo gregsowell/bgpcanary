@@ -35,7 +35,7 @@
       <tr><th>Registry</th><th>Route</th><th>Origin</th><th>Maintainer</th><th>RPKI</th></tr>
       {% for o in rep.objects %}
       <tr><td>{{ o.source }}</td><td class="mono">{{ o.route }} <span class="muted">{{ o.rel }}</span></td>
-        <td>{% if o.origin == 'AS' ~ cfg.asn %}{{ o.origin }}{% else %}<span class="badge b-warning">{{ o.origin }}</span>{% endif %}</td>
+        <td>{% if o.origin == 'AS' ~ cfg.asn %}{{ o.origin }}{% elif o.allowed %}{{ o.origin }} <span class="badge b-info" title="One of your allowed more-specifics: this AS may announce it">allowed</span>{% else %}<span class="badge b-warning">{{ o.origin }}</span>{% endif %}</td>
         <td class="muted">{{ o.mnt }}</td>
         <td>{% if o.rpki == 'valid' %}<span class="badge b-ok">valid</span>{% elif o.rpki in ('', 'n/a') %}<span class="muted">{{ o.rpki or '—' }}</span>{% else %}<span class="badge b-warning">{{ o.rpki }}</span>{% endif %}</td></tr>
       {% endfor %}

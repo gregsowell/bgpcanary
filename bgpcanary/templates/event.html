@@ -37,6 +37,7 @@ document.addEventListener("DOMContentLoaded", () => {
 {% if msg %}<div class="msg {{ 'err' if err }}">{{ msg }}</div>{% endif %}
 {% if nb %}{% include "_neighbour.html" %}{% endif %}
 {% if kf %}{% include "_known_filter.html" %}{% endif %}
+{% if am %}{% include "_allowed_more_specific.html" %}{% endif %}
 {% set cf = (ev.detail|fromjson).confirm %}
 {% if cf %}
 {# an outage checked against Route Views / Atlas / the control prefixes when it opened (Service._confirm_outage) #}

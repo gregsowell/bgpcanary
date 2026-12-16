@@ -50,7 +50,7 @@
         {% for m, label in t.modes %}<option value="{{ m }}" {{ 'selected' if m == t.mode }}>{{ label }}</option>{% endfor %}</select></td>
       <td>{% for x in t.tuning %}
         <label style="display:block;font-size:12px;color:var(--muted);margin-bottom:6px" title="{{ x.opts.help }}">{{ x.label }}
-          {% if x.kind == 'prefixes' %}<textarea name="t_{{ x.attr }}" rows="2" style="width:100%">{{ x.value|join('\n') if x.value is not string else x.value }}</textarea>
+          {% if x.kind in ('prefixes', 'prefix_origins') %}<textarea name="t_{{ x.attr }}" rows="2" style="width:100%"{% if x.kind == 'prefix_origins' %} placeholder="198.51.100.128/25 AS64505"{% endif %}>{{ x.value|join('\n') if x.value is not string else x.value }}</textarea>
           {% elif x.kind == 'bool' %}<input type="checkbox" name="t_{{ x.attr }}" value="1" {{ 'checked' if x.value and x.value not in ('0', 'false', 'off') }}>
           {% else %}<input name="t_{{ x.attr }}" value="{{ x.value }}" inputmode="decimal" style="width:90px"{% if x.opts.min is defined %} data-min="{{ x.opts.min }}"{% endif %}>{% endif %}
           <span style="display:block;font-size:11px">{{ x.opts.help }}</span></label>

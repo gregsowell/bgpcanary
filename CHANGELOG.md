@@ -6,6 +6,18 @@ anything, and major releases may need you to read the notes before upgrading.
 
 ## [Unreleased]
 
+## [1.7.17] - 2026-12-19
+
+### Fixed
+- **One unanswered lookup no longer ends a registry check** ([#16](https://github.com/gregsowell/bgpcanary/issues/16)). The registry watch looks your prefixes up at `whois.radb.net`, and a single lookup that timed out dropped the whole check until the next hour. The only sign of it was a Python traceback in the log, ending in `TimeoutError: timed out`. Now:
+  - a lookup that gets no answer is tried twice more before the check gives up;
+  - a check that still can't finish is made again 10 minutes later. Until then the Registry page says when and why it didn't finish and keeps the last results, and the log gets one line;
+  - before the first results are in, the page says so instead of staying empty.
+
+  If it keeps happening, see [Troubleshooting](docs/TROUBLESHOOTING.md#the-registry-page-says-the-last-check-didnt-finish).
+- **A lookup that failed could be taken for an answer.** When `whois.radb.net` hung up or answered with an error, the check read that as "not registered": it could open a *No IRR route object* warning and log your route object as removed, then added. A RIPEstat failure closed an open RPKI notice, and the next check opened it again. When PeeringDB turned a lookup away, your upstreams counted as having no as-set there for a day. Now what couldn't be checked stays as it was until the next check.
+- **An as-set's page said "Internal Server Error" when `whois.radb.net` didn't answer.** It says what happened now, and so does the card that opens when you point at an as-set.
+
 ## [1.7.16] - 2026-12-16
 
 ### Added
@@ -597,7 +609,8 @@ First public release.
 - Admin and viewer roles; all settings in the web UI.
 - Installer for Rocky / AlmaLinux / RHEL 9 and 10, `bgpcanary-update` with backups and rollback, `bgpcanary-uninstall`, and an in-app update notice.
 
-[Unreleased]: https://github.com/gregsowell/bgpcanary/compare/v1.7.16...HEAD
+[Unreleased]: https://github.com/gregsowell/bgpcanary/compare/v1.7.17...HEAD
+[1.7.17]: https://github.com/gregsowell/bgpcanary/compare/v1.7.16...v1.7.17
 [1.7.16]: https://github.com/gregsowell/bgpcanary/compare/v1.7.15...v1.7.16
 [1.7.15]: https://github.com/gregsowell/bgpcanary/compare/v1.7.14...v1.7.15
 [1.7.14]: https://github.com/gregsowell/bgpcanary/compare/v1.7.13...v1.7.14

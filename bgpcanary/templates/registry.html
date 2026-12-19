@@ -5,6 +5,11 @@
 {% block content %}
 <h1>Registry watch</h1>
 {% if msg %}<div class="msg {{ 'err' if err }}">{{ msg }}</div>{% endif %}
+{% if reg_enabled and failed %}
+<div class="msg err">The last check (<time data-ts="{{ failed.ts }}"></time>) didn't finish: {{ failed.why }}. {% if rep %}The results below are from the last one that did (<time data-ts="{{ last }}"></time>).{% else %}There are no results yet.{% endif %} {% if running %}It's being tried again now.{% else %}The next try is at <time data-ts="{{ next_run }}"></time>.{% endif %} If this keeps happening, check that this server can reach <span class="mono">whois.radb.net</span> on TCP port 43 (see <a href="https://github.com/{{ repo }}/blob/main/docs/TROUBLESHOOTING.md#the-registry-page-says-the-last-check-didnt-finish" target="_blank" rel="noopener">Troubleshooting</a>).</div>
+{% elif reg_enabled and not rep and not msg %}
+<div class="msg">{% if running %}The first check is running. Reload the page in a minute to see the results.{% else %}No results yet. The first check runs about a minute after bgpcanary has started and loaded its data.{% endif %}</div>
+{% endif %}
 <div class="panel">
   <div class="toolbar">
     <p class="muted" style="margin:0;flex:1">Checks the routing registries that providers use to build their filters, every {{ cfg.registry_minutes }} min. It looks at IRR route objects (RADB, ARIN, LEVEL3, NTTCOM, ALTDB, RIPE and others, via whois.radb.net), the as-sets that list AS{{ cfg.asn }}, a simulation of the filters your upstreams' transits would build, and RPKI. Problems open events: warnings for anything that can break or hijack your routing, FYI notices for the rest. Every change is logged below, so you can see when a registry changed before the effect shows up in BGP.</p>
@@ -13,7 +18,7 @@
     </form>
     <form method="post" action="/registry/run" class="inline"><button class="primary" type="submit" {{ 'disabled' if running or not reg_enabled or not is_admin }}>{{ 'Running…' if running else 'Run checks now' }}</button></form>
   </div>
-  {% if last %}<p class="muted" style="margin:0">Last check <time data-ts="{{ last }}" data-sec="1"></time></p>{% endif %}
+  {% if last and not failed %}<p class="muted" style="margin:0">Last check <time data-ts="{{ last }}" data-sec="1"></time></p>{% endif %}
 </div>
 
 {% if rep %}
@@ -57,6 +62,9 @@
     {% for f in rep.filters %}
     <div class="upblock">
       <div><strong>AS{{ f.upstream }}</strong> <span class="muted">{{ names.get(f.upstream, '') }}</span></div>
+      {% if f.via == 'unknown' %}
+      <p class="muted" style="font-size:13px;margin:4px 0 6px">PeeringDB didn't answer, so the as-set it registered for its transits to filter on isn't known yet. The next check asks again.</p>
+      {% else %}
       <div style="font-size:13px;margin:4px 0 6px">
         Registered for its transits to filter on: <span class="mono">{{ f.set or 'nothing (no as-set in PeeringDB)' }}</span>
         {% if f.unregistered_sets %}<br><span class="muted">Exists but isn't registered: <span class="mono">{{ f.unregistered_sets|join(', ') }}</span> (lists you)</span>{% endif %}
@@ -81,6 +89,7 @@
             {% endif %}</td></tr>
         {% else %}<tr><td colspan="3" class="muted">No transit data yet (the transit filter check runs every {{ cfg.transit_filter_minutes }} min).</td></tr>{% endfor %}
       </table>
+      {% endif %}
     </div>
     {% endfor %}
   </div>
@@ -133,10 +142,14 @@
       timer = setTimeout(async () => {
         if (!cache[key]) {
           show(a, '<span class="muted">Loading ' + esc(a.dataset.name) + '…</span>');
+          let failed = "Could not load this as-set.";   // (not kept: hovering again asks again)
           try {
             const r = await fetch("/api/asset?" + new URLSearchParams({ name: a.dataset.name, source: a.dataset.source }));
-            cache[key] = r.ok ? render(await r.json()) : '<span class="muted">Could not load this as-set.</span>';
-          } catch (e) { cache[key] = '<span class="muted">Could not load this as-set.</span>'; }
+            const d = await r.json();
+            if (r.ok) cache[key] = render(d);
+            else if (d.error) failed = "Could not load this as-set: " + d.error + ".";
+          } catch (e) { /* (the message above) */ }
+          if (!cache[key]) { if (current === a) show(a, `<span class="muted">${esc(failed)}</span>`); return; }
         }
         if (current === a) show(a, cache[key]);
       }, 250);

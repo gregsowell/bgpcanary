@@ -1,0 +1,6 @@
+{% extends "base.html" %}
+{% block title %}{{ asset }} · {{ cfg.site_name }}{% endblock %}
+{% block content %}
+<h1><a href="/registry" style="color:var(--muted)">Registry</a> / <span class="mono">{{ asset }}</span></h1>
+<div class="msg err">This as-set can't be shown right now: {{ why }}. Reload the page to try again. If this keeps happening, check that this server can reach <span class="mono">whois.radb.net</span> on TCP port 43 (see <a href="https://github.com/{{ repo }}/blob/main/docs/TROUBLESHOOTING.md#the-registry-page-says-the-last-check-didnt-finish" target="_blank" rel="noopener">Troubleshooting</a>).</div>
+{% endblock %}

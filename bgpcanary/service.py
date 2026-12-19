@@ -635,11 +635,12 @@ class Service:
         await self.first_sync.wait()
         await asyncio.sleep(60)
         while True:
-            try:
-                await self.registry.run()
+            try:   # (each check says when the next is due: sooner after one that didn't finish)
+                if time.time() >= self.registry.next_run:
+                    await self.registry.run()
             except Exception:
                 log.exception("registry watch failed")
-            await asyncio.sleep(max(self.cfg.registry_minutes, 10) * 60)
+            await asyncio.sleep(30)
 
     async def _gap_loop(self):
         await asyncio.sleep(120)

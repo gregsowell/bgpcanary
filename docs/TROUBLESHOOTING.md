@@ -198,6 +198,36 @@ read a few percent low for hours, after a `looking-glass resync: 24 changes` or 
   2026-11-07, and releases from 1.7.9 list AMS-IX instead.
 - A traceroute that ends early with "target answers ping" is fine: routers near your network just don't answer traceroute.
 
+## The Registry page says the last check didn't finish
+
+The registry watch looks your prefixes and your ASN up at `whois.radb.net`, on TCP port 43 (whois). A lookup that
+gets no answer is tried twice more. If it still gets none, the check stops there: the page says when and why and keeps
+the results of the last check that did finish, and the next try is 10 minutes later. A failed lookup never counts as
+"not registered", so it doesn't open or close anything, and the rest of bgpcanary isn't affected. The log has one line
+about it:
+
+```
+registry check didn't finish: whois.radb.net accepted the connection but didn't answer within 60 seconds (lookup: !r192.0.2.0/24,L). The next try is in 10 minutes
+```
+
+Now and then that's RADB being slow, or down for a while. If it keeps happening, ask it something from the server
+yourself:
+
+```bash
+echo 192.0.2.0/24 | curl -sS -m 15 telnet://whois.radb.net:43     # on the server
+docker exec bgpcanary whois -h whois.radb.net 192.0.2.0/24        # in a container
+```
+
+- **`No entries found for the selected source(s)`** is an answer, so port 43 works. Press *Run checks now* on the page.
+- **A timeout, or nothing at all:** something between your server and the internet blocks whois. Allow TCP port 43 out
+  to `whois.radb.net`. Some firewalls look at the protocol and not only at the port: they let the connection open and
+  then drop what's sent over it, which gives the "accepted the connection but didn't answer" above.
+- If you can't open the port, switch the watch off on the Registry page.
+
+Before 1.7.17, one unanswered lookup ended the check until the next hour, and all there was to see was a Python
+traceback in the log, ending in `TimeoutError: timed out`. It has nothing to do with Route Views, whose log lines start
+with `route views` ([above](#route-views-shows-errors-or-rate-limited)).
+
 ## Path finder: the traceroute shows nothing, or stops early
 
 The traceroute runs from the bgpcanary server itself, without root: ICMP echo where the system lets ordinary users

@@ -229,6 +229,16 @@ async def _admin_only(request, exc):
     return resp
 
 
+@app.exception_handler(registry.NoAnswer)
+async def _no_answer(request, exc):
+    """An as-set the Registry page links to, when whois.radb.net doesn't answer: what happened, instead of an error."""
+    if is_api(request):
+        return JSONResponse({"error": str(exc)}, status_code=503)
+    resp = render(request, "asset_unavailable.html", asset=request.path_params.get("name", "").upper(), why=str(exc))
+    resp.status_code = 503
+    return resp
+
+
 @app.exception_handler(StarletteHTTPException)
 async def _http_error(request, exc):
     """On the API every error is JSON, {"error": "..."} with the status; the pages keep FastAPI's usual answers."""
@@ -1850,6 +1860,7 @@ async def registry_page(request: Request, msg: str = "", err: int = 0):
         asns.add(u)
     nm = names(svc.aconn, asns)
     return render(request, "registry.html", msg=msg, err=err, rep=rep, last=svc.registry.last_run,
+                  failed=svc.registry.failed, next_run=svc.registry.next_run,
                   running=svc.registry.running, reg_enabled=registry.enabled(cfg, svc.aconn), hist=hist,
                   reality=reality, names=nm)
 
@@ -1890,7 +1901,7 @@ async def asset_page(request: Request, name: str, source: str = ""):
 @app.post("/registry/run")
 async def registry_run(request: Request):
     admin(request)
-    asyncio.create_task(svc.registry.run())
+    svc._spawn(svc.registry.run(), "registry check")
     return RedirectResponse("/registry?msg=" + quote("Checks started. They take about 15-30 seconds; refresh to see "
                                                     "the results."), status_code=303)
 
@@ -1902,7 +1913,7 @@ async def registry_toggle(request: Request, enabled: str = Form("")):
     db.kv_set(svc.aconn, registry.KV_TOGGLE, on)
     svc.aconn.commit()
     if on:
-        asyncio.create_task(svc.registry.run())
+        svc._spawn(svc.registry.run(), "registry check")
         msg = "Registry watch turned on. The first check is running now."
     else:
         svc.registry.close_all()

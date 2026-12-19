@@ -20,7 +20,14 @@ import httpx
 from . import config, db, ripe
 
 log = logging.getLogger("bgpcanary.registry")
-IRR_HOST = "whois.radb.net"   # IRRd mirror of RADB, ARIN, LEVEL3, NTTCOM, ALTDB, RIPE, RPKI, ...
+IRR_HOST, IRR_PORT = "whois.radb.net", 43   # IRRd mirror of RADB, ARIN, LEVEL3, NTTCOM, ALTDB, RIPE, RPKI, ...
+CONNECT_SECONDS = 20      # to connect to it
+ANSWER_SECONDS = 60       # for its answer (expanding a big as-set can take it a while)
+RETRY_SECONDS = (5, 20)   # a lookup that gets no answer is tried again after this long, and then this long...
+MAX_RETRIES = 6           # ...but a check makes no more than this many extra tries in all, so it can't go on for hours
+RETRY_MINUTES = 10        # until the next check, after one that didn't finish
+PAGE_SECONDS = 30         # an as-set's page: for each answer, since someone is waiting...
+PAGE_LIMIT = 75           # ...and for the lot (nginx gives up on a page after 120)
 KV_TOGGLE = "registry_watch_enabled"
 KV_SNAPSHOT = "registry_snapshot"
 FYI_KINDS = ("irr_change", "asset_change", "filter_sim")
@@ -30,19 +37,93 @@ def enabled(cfg, conn):
     return bool(db.kv_get(conn, KV_TOGGLE, cfg.registry_watch))
 
 
-def _whois(query, irrd=False, timeout=60):
-    s = socket.create_connection((IRR_HOST, 43), timeout=timeout)
+class NoAnswer(Exception):
+    """A lookup that whois.radb.net didn't answer, or not with a whole answer. It says nothing about what's registered
+    then, so it must never pass for "not registered". str() is what happened, for the Registry page and the log."""
+
+    def __init__(self, why, query=""):
+        super().__init__(why)
+        self.query = _plain(query)
+
+
+def _plain(text, longest=200):
+    """Someone else's words, for a page or the log: on one line, without control characters, and not too long."""
+    return "".join(c for c in " ".join(text.split()) if c.isprintable())[:longest]
+
+
+def _secs(n):
+    return f"{n:.0f} second{'' if round(n) == 1 else 's'}"
+
+
+def _whois(query, irrd=False, timeout=None):
+    """Ask whois.radb.net, with IRRd's '!' commands if `irrd`, and return its answer. Raises NoAnswer unless it's a
+    whole one. `timeout` is how long to wait for (the next part of) the answer."""
+    timeout = timeout or ANSWER_SECONDS
+    connect = min(timeout, CONNECT_SECONDS)
     try:
+        s = socket.create_connection((IRR_HOST, IRR_PORT), timeout=connect)
+    except socket.gaierror as ex:
+        raise NoAnswer(f"the name {IRR_HOST} couldn't be looked up ({ex.strerror or ex})", query) from None
+    except TimeoutError:
+        raise NoAnswer(f"no connection to {IRR_HOST} on port {IRR_PORT} within {_secs(connect)}", query) from None
+    except OSError as ex:
+        raise NoAnswer(f"couldn't connect to {IRR_HOST} on port {IRR_PORT} ({ex.strerror or ex})", query) from None
+    out = bytearray()
+    try:
+        s.settimeout(timeout)
         s.sendall((("!!\n" + query + "\n!q\n") if irrd else (query + "\r\n")).encode())
-        out = b""
-        while True:
-            c = s.recv(65536)
-            if not c:
-                break
+        while c := s.recv(65536):
             out += c
+    except TimeoutError:
+        raise NoAnswer(f"{IRR_HOST} stopped in the middle of its answer" if out else
+                       f"{IRR_HOST} accepted the connection but didn't answer within {_secs(timeout)}", query) from None
+    except OSError as ex:
+        raise NoAnswer(f"{IRR_HOST} broke off the connection ({ex.strerror or ex})", query) from None
     finally:
         s.close()
+    why = _unfinished(bytes(out), query)
+    if why:
+        raise NoAnswer(f"{IRR_HOST} {why}", query)
     return out.decode(errors="replace")
+
+
+def _unfinished(raw, query):
+    """What's wrong with an answer (bytes), or None if it's a whole one. IRRd answers each '!' command with
+    'A<length in bytes>', the data and 'C'; or with 'C' (done, no data), 'D' (not found) or 'F <message>' (an error).
+    Its answer to a plain query is text in whole lines, and an error in it starts with '%%'."""
+    cut = "closed the connection in the middle of its answer"
+
+    def error(line):
+        """An error is a failed lookup, unless it's about the name that was asked for: an as-set's name can be
+        anything (it comes from PeeringDB, or a link), and one that IRRd won't take is no as-set there."""
+        said = _plain(re.sub(r"^(F |%+ ?(ERROR: ?)?)", "", line.decode(errors="replace"))).rstrip(". ")
+        if query.startswith(("!r", "!g", "!6", "-i ")) or re.search("internal error|access denied", said, re.I):
+            return f"answered with an error ({said})"
+
+    if not raw.strip():
+        return "closed the connection without answering"
+    if not query.startswith("!"):
+        if raw.startswith(b"%%"):
+            return error(raw)
+        return None if raw.endswith(b"\n") else cut
+    i, answers = 0, 0
+    while i < len(raw):
+        end = raw.find(b"\n", i)
+        line = raw[i:end if end >= 0 else len(raw)].strip()
+        i = end + 1 if end >= 0 else len(raw)
+        if not line:
+            continue
+        if line[:1] == b"A" and line[1:].isdigit():
+            i += int(line[1:])
+            if raw[i:i + 1] != b"C":
+                return cut
+            i = raw.find(b"\n", i) + 1 or len(raw)
+        elif line not in (b"C", b"D"):
+            why = error(line) if line[:1] in (b"F", b"%") else f"gave an answer that isn't one ({_plain(line.decode(errors='replace'))})"
+            if why:
+                return why
+        answers += 1
+    return None if answers > query.count("\n") else cut   # (one for each command)
 
 
 def _irrd_data(raw):
@@ -137,15 +218,30 @@ class RegistryWatch:
     def __init__(self, svc):
         self.svc = svc
         self.cfg = svc.cfg
-        self.last_run = None
+        self.last_run = None   # the last check that finished
+        self.failed = None     # {"ts", "why"} if the one after it didn't
+        self.next_run = 0      # when the next one is due (service._registry_loop)
         self.running = False
+        self.retries = 0       # extra tries made in this check
         self.report = None     # dict for the Registry page
         self.peeringdb = {}    # asn -> (ts, [as-set names])
 
     async def _q(self, query, irrd=False):
+        """Ask whois.radb.net. A lookup that gets no answer is tried again before this raises NoAnswer."""
+        for wait in RETRY_SECONDS:
+            try:
+                return await asyncio.to_thread(_whois, query, irrd)
+            except NoAnswer as ex:
+                if self.retries >= MAX_RETRIES:
+                    raise
+                self.retries += 1
+                log.info("registry check: %s (lookup: %s). Trying it again in %s seconds", ex, ex.query, wait)
+            await asyncio.sleep(wait)
         return await asyncio.to_thread(_whois, query, irrd)
 
     async def _pdb_assets(self, asn):
+        """The as-sets that AS<asn> names in PeeringDB, or None if that isn't known: PeeringDB didn't answer (or
+        turned the lookup away, as it does with too many of them) and hadn't before."""
         c = self.peeringdb.get(asn)
         if c and time.time() - c[0] < 86400:
             return c[1]
@@ -153,20 +249,24 @@ class RegistryWatch:
         try:
             async with httpx.AsyncClient(timeout=30) as cl:
                 r = await cl.get("https://www.peeringdb.com/api/net", params={"asn": asn})
-                for net in r.json().get("data", []):
+                if r.status_code != 404:   # (404, with an empty list: a network that isn't in PeeringDB)
+                    r.raise_for_status()
+                for net in r.json()["data"]:
                     for tok in (net.get("irr_as_set") or "").replace(",", " ").split():
                         sets.append(tok.split("::")[-1])
         except Exception as ex:
             log.warning("peeringdb lookup AS%s failed: %s", asn, ex)
-            return c[1] if c else []
+            return c[1] if c else None
         self.peeringdb[asn] = (time.time(), sets)
         return sets
 
     # ------------------------------------------------------------------ the checks
     async def collect(self):
+        """One check: every lookup, and what each of them says. Raises NoAnswer if whois.radb.net doesn't answer."""
         asn = self.cfg.asn
         nets = {p: ipaddress.ip_network(p) for p in self.cfg.prefixes}
-        rep = {"ts": time.time(), "checks": [], "objects": [], "foreign": [], "assets": [], "filters": [], "rpki": []}
+        rep = {"ts": time.time(), "checks": [], "objects": [], "foreign": [], "assets": [], "filters": [], "rpki": [],
+               "unknown": []}   # the event keys (or, ending in "|", what they start with) this check can't judge
 
         def check(name, status, msg, key=None, severity=None, detail=None, prefix=None):
             rep["checks"].append({"name": name, "status": status, "msg": msg, "key": key, "severity": severity,
@@ -257,6 +357,13 @@ class RegistryWatch:
         our_prefixes = await irr_prefixes(asn)
         for u in self.cfg.expected_upstreams:
             sets = await self._pdb_assets(u)
+            if sets is None:
+                rep["unknown"].append(f"reg|filter|{u}|")
+                rep["filters"].append({"upstream": u, "set": None, "includes_asn": False, "includes_prefix": False,
+                                       "via": "unknown"})
+                check("Upstream filter simulation", "warn", f"PeeringDB didn't answer, so the as-set AS{u} gives its "
+                      f"transits to filter on couldn't be looked up this time. The next check asks again.")
+                continue
             if not sets:
                 bare = await irr_prefixes(u)
                 inc = [p for p in self.cfg.prefixes if p in bare]
@@ -306,6 +413,9 @@ class RegistryWatch:
                 roas = d.get("validating_roas", [])
             except Exception as ex:
                 log.warning("rpki-validation %s failed: %s", p, ex)
+                rep["unknown"].append(f"reg|rpki|{p}")
+                check("RPKI", "warn", f"RIPEstat didn't answer, so {p} couldn't be checked this time. The next check asks "
+                      f"again.", prefix=p)
                 continue
             rep["rpki"].append({"prefix": p, "status": st, "roas": roas})
             if st == "valid":
@@ -320,20 +430,35 @@ class RegistryWatch:
 
     # ------------------------------------------------------------------ events + change tracking
     async def run(self):
+        """One check, unless one is running or the watch is off. One that doesn't finish changes nothing: the last
+        results and the open notices stay, the page says what happened, and the next check comes sooner."""
         if self.running:
             return
-        conn = self.svc.aconn
+        conn, every = self.svc.aconn, max(self.cfg.registry_minutes, 10) * 60
+        self.next_run = time.time() + every
         if not enabled(self.cfg, conn):
             self.close_all()
+            self.failed = None
             return
-        self.running = True
+        self.running, self.retries = True, 0
         try:
             rep = await self.collect()
-        except Exception:
-            log.exception("registry check failed")
-            self.running = False
+        except NoAnswer as ex:
+            self.failed = {"ts": time.time(), "why": str(ex)}
+            self.next_run = time.time() + RETRY_MINUTES * 60
+            log.warning("registry check didn't finish: %s (lookup: %s). The next try is in %d minutes", ex, ex.query,
+                        RETRY_MINUTES)
             return
-        self.running = False
+        except Exception:
+            self.failed = {"ts": time.time(), "why": "an unexpected error, which the service log has in full"}
+            log.exception("registry check failed")
+            return
+        finally:
+            self.running = False
+        self.next_run = time.time() + every
+        if not enabled(self.cfg, conn):   # (turned off while the lookups ran: its notices are closed already)
+            return
+        self.failed = None
         self._rejudge(rep)   # (the allowed more-specifics may have changed on a page while the lookups ran)
         self.report, self.last_run = rep, rep["ts"]
         now = time.time()
@@ -361,14 +486,15 @@ class RegistryWatch:
     def apply_allowed(self):
         """After the allowed more-specifics changed on a page: judge the last check's route objects again, so the
         Registry page agrees at once, and open or close their notices to match (quietly for one that's allowed
-        now). A check that's running judges its own when it's done."""
-        if self.running or not self.report or not enabled(self.cfg, self.svc.aconn):
+        now). A check that's running judges its own when it's done, if it finishes."""
+        if not self.report or not enabled(self.cfg, self.svc.aconn):
             return
         self._rejudge(self.report)
         self._sync_events(self.report, time.time())
 
     def _sync_events(self, rep, now):
-        """Open an event for each problem the report has that isn't open yet, and close those it no longer has."""
+        """Open an event for each problem the report has that isn't open yet, and close those it no longer has. The
+        ones it couldn't judge (a lookup that got no answer) stay as they are."""
         eng = self.svc.engine
         current = {}
         for c in rep["checks"]:
@@ -390,8 +516,9 @@ class RegistryWatch:
                                                                         if k != "object"},
                                   "object": c["detail"].get("object")})
             eng.anomalies[key] = {"id": eid, "zero_since": None, "sev": c["severity"]}
+        unknown = rep.get("unknown", ())
         for key, a in open_now.items():
-            if key not in current:
+            if key not in current and not any(key == u or (u[-1] == "|" and key.startswith(u)) for u in unknown):
                 if eng.allowed_key(key):   # a route object of an allowed more-specific: nothing was fixed, no alert
                     eng.close_quietly(key, now)
                     continue
@@ -448,9 +575,8 @@ _ASSET_CACHE = {}   # (name, source) -> (ts, detail)
 _ASSET_LOCK = threading.Lock()   # lookups run in worker threads
 
 
-def _irrd_multi(commands):
-    """Run several IRRd '!' commands in one session; returns the payload of each ('' for empty)."""
-    raw = _whois("\n".join(commands), irrd=True)
+def _irrd_multi(raw):
+    """The payload of each answer ('' for empty) to several IRRd '!' commands asked in one session."""
     out, i = [], 0
     while i < len(raw):
         if raw[i] == "A":
@@ -470,29 +596,34 @@ def _irrd_multi(commands):
 
 def asset_detail(name, source, my_asn, upstreams=(), max_lookups=80):
     """Everything the Registry page shows for one as-set: the RPSL object (from `source`), its direct
-    members, the full recursive expansion, and the chain of nested sets through which `my_asn` is included."""
+    members, the full recursive expansion, and the chain of nested sets through which `my_asn` is included.
+    Raises NoAnswer if whois.radb.net doesn't answer."""
     name, source = name.upper(), (source or "").upper()
     key = (name, source)
     with _ASSET_LOCK:
         hit = _ASSET_CACHE.get(key)
     if hit and time.time() - hit[0] < 3600:
         return hit[1]
+    ends = time.monotonic() + PAGE_LIMIT
+
+    def ask(query, irrd=False):
+        return _whois(query, irrd, max(1, min(PAGE_SECONDS, ends - time.monotonic())))
     src_cmd = [f"!s{source}"] if source else []
-    text = _whois(f"-s {source} {name}" if source else name)
+    text = ask(f"-s {source} {name}" if source else name)
     objs = [o for o in _objects(text) if _first(o.get("as-set")).upper() == name]
     obj = objs[0] if objs else {}
-    payloads = _irrd_multi(src_cmd + [f"!i{name}"])
+    payloads = _irrd_multi(ask("\n".join(src_cmd + [f"!i{name}"]), irrd=True))
     direct = payloads[-1].split() if payloads else []
-    expanded = sorted({m for m in _irrd_data(_whois(f"!i{name},1", irrd=True)).split() if m.startswith("AS")
+    expanded = sorted({m for m in _irrd_data(ask(f"!i{name},1", irrd=True)).split() if m.startswith("AS")
                        and m[2:].isdigit()}, key=lambda a: int(a[2:]))
     me = f"AS{my_asn}"
     # breadth-first search through nested sets for the chain that pulls in our ASN
     chain, seen, queue, lookups = None, {name}, [[name]], 0
     if me in direct:
         chain = [name, me]
-    while queue and chain is None and lookups < max_lookups:
+    while queue and chain is None and lookups < max_lookups and time.monotonic() < ends:
         path = queue.pop(0)
-        members = direct if len(path) == 1 else _irrd_data(_whois(f"!i{path[-1]}", irrd=True)).split()
+        members = direct if len(path) == 1 else _irrd_data(ask(f"!i{path[-1]}", irrd=True)).split()
         lookups += 0 if len(path) == 1 else 1
         if me in members:
             chain = path + [me]

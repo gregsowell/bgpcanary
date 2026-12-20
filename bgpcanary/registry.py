@@ -186,6 +186,8 @@ def _object_check(row, asn, allowed):
                 "key": None, "severity": None, "detail": {}, "prefix": p}
     if origin == f"AS{asn}" or rel not in ("exact", "more-specific"):
         return None
+    if src == "RPKI" and _asn(origin) == 0:   # a ROA for AS0: nobody may announce it. The RPKI check says if that's you
+        return None
     if src == "RPKI":   # generated from a ROA: there's no maintainer, the ROA itself must change
         m = re.search(r"Trust Anchor:\s*(\S+)", row["text"], re.I)
         ta = m.group(1) if m else ""
@@ -202,6 +204,40 @@ def _object_check(row, asn, allowed):
     return {"name": "Conflicting route object", "status": "fail", "msg": msg,
             "key": f"reg|conflict|{src}|{route}|{origin}", "severity": "warning", "detail": {"object": row["text"]},
             "prefix": p}
+
+
+def _ours(obj, net, asn):
+    """Whether this is an IRR route object for exactly the prefix `net` with your ASN as its origin."""
+    try:
+        return (ipaddress.ip_network(_first(obj.get("route") or obj.get("route6")), strict=False) == net
+                and _asn(_first(obj.get("origin"))) == asn and _first(obj.get("source")).upper() != "RPKI")
+    except ValueError:
+        return False
+
+
+def _why_invalid(asn, roas):
+    """Which of the ROAs that cover your route make it RPKI-invalid, in a sentence. `roas` as RIPEstat gives them:
+    [{"prefix", "origin", "max_length"}]."""
+    covers = []
+    for r in roas:
+        try:
+            net = ipaddress.ip_network(r["prefix"], strict=False)
+            covers.append((int(str(r["origin"]).upper().removeprefix("AS")), net, int(r.get("max_length") or net.prefixlen)))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+    ours = [c for c in covers if c[0] == asn]
+    if ours:   # right AS, but your prefix is longer than it allows
+        _, net, longest = max(ours, key=lambda c: c[2])
+        return f"The ROA for AS{asn} that covers it ({net}) only allows prefixes down to a /{longest}, its max length."
+    if not covers:
+        return f"The ROA that covers it isn't for AS{asn}."
+    if len(covers) == 1:
+        origin, net, _ = covers[0]
+        return f"The ROA that covers it ({net}) is for " + (f"AS{origin}, not AS{asn}." if origin else
+                                                            "AS0, which means that nobody may announce it.")
+    names = [f"AS{origin} ({net})" for origin, net, _ in covers]
+    more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+    return f"The ROAs that cover it are for {', '.join(names[:5])}{more}, not AS{asn}."
 
 
 def _members(obj):
@@ -274,9 +310,15 @@ class RegistryWatch:
 
         # 1. route objects covering our prefixes (exact, less- and more-specific), every registry
         allowed = config.allowed_pairs(self.cfg.allowed_more_specifics)
+        hidden = set()   # your prefixes whose route object is RPKI-invalid: it's left out of what filters are built from
         for p, net in nets.items():
             objs = _objects(_irrd_data(await self._q(f"!r{p},L", irrd=True)))
             objs += _objects(_irrd_data(await self._q(f"!r{p},M", irrd=True)))
+            if not any(_ours(o, net, asn) for o in objs):
+                # whois.radb.net leaves RPKI-invalid route objects out unless it's told not to (!f, for one connection):
+                # yours may be one of those, and then it isn't missing, and nobody removed it
+                raw = await self._q(f"!fno-rpki-filter\n!r{p},L", irrd=True)
+                objs += [o for o in _objects((_irrd_multi(raw) or [""])[-1]) if _ours(o, net, asn)]
             ours_ok = []
             for o in objs:
                 route, origin, src = _first(o.get("route") or o.get("route6")), _first(o.get("origin")).upper(), _first(o.get("source")).upper()
@@ -298,9 +340,13 @@ class RegistryWatch:
                     rep["checks"].append(c)
             if ours_ok:
                 bad = [r for r in ours_ok if r["rpki"] and r["rpki"] != "valid"]
+                note = f"; RPKI state not valid in {', '.join(r['source'] for r in bad)}" if bad else ""
+                if any(r["rpki"].startswith("invalid") for r in ours_ok):
+                    hidden.add(p)
+                    note = f", but it's RPKI-invalid, so {IRR_HOST} leaves it out of the answers that filters are built from"
                 check("Route object for your prefix", "warn" if bad else "pass",
-                      f"{p}: origin AS{asn} registered in " + ", ".join(sorted({r['source'] for r in ours_ok}))
-                      + (f"; RPKI state not valid in {', '.join(r['source'] for r in bad)}" if bad else ""), prefix=p)
+                      f"{p}: origin AS{asn} registered in " + ", ".join(sorted({r['source'] for r in ours_ok})) + note,
+                      prefix=p)
             else:
                 check("Route object for your prefix", "fail",
                       f"No IRR route object for {p} with origin AS{asn}. Most transit filters are built from IRR, "
@@ -398,6 +444,10 @@ class RegistryWatch:
                     check("Upstream filter simulation", "pass",
                           f"{sname} (AS{u}'s as-set in PeeringDB) includes AS{asn}, and IRR has your prefix -> a filter "
                           f"built from it would accept {', '.join(inc)}")
+                elif has_asn and hidden:   # (no notice of its own: the RPKI one says what to fix)
+                    check("Upstream filter simulation", "fail",
+                          f"A transit filter built from {sname} (AS{u}'s as-set) would reject your prefix while your route "
+                          f"is RPKI-invalid: {IRR_HOST} leaves its route object out.")
                 else:
                     why = (f"{sname} doesn't include AS{asn}" if not has_asn
                            else f"IRR has no route object for your prefix with origin AS{asn}")
@@ -409,8 +459,9 @@ class RegistryWatch:
         for p in self.cfg.prefixes:
             try:
                 d = await ripe.stat("rpki-validation", self.svc.sourceapp, resource=f"AS{asn}", prefix=p)
-                st = d.get("status", "unknown")
-                roas = d.get("validating_roas", [])
+                st, roas = str(d.get("status")), d.get("validating_roas") or []
+                if st not in ("valid", "unknown") and not st.startswith("invalid"):
+                    raise ValueError(f"no RPKI state in its answer (status: {_plain(st, 40)})")
             except Exception as ex:
                 log.warning("rpki-validation %s failed: %s", p, ex)
                 rep["unknown"].append(f"reg|rpki|{p}")
@@ -421,11 +472,14 @@ class RegistryWatch:
             if st == "valid":
                 check("RPKI", "pass", f"{p} origin AS{asn} is RPKI-valid ({len(roas)} ROA{'s' if len(roas) != 1 else ''})",
                       prefix=p)
-            else:
-                check("RPKI", "fail", f"{p} origin AS{asn} is RPKI-{st}. " +
-                      ("Networks that drop invalids will reject it!" if st == "invalid" else
-                       "Create a ROA so networks can validate it."),
-                      key=f"reg|rpki|{p}", severity="critical" if st == "invalid" else "warning", prefix=p)
+            elif st == "unknown":
+                check("RPKI", "fail", f"{p} origin AS{asn} is RPKI-unknown. Create a ROA so networks can validate it.",
+                      key=f"reg|rpki|{p}", severity="warning", prefix=p)
+            else:   # "invalid_asn" (a ROA for another AS covers it) or "invalid_length" (longer than yours allows)
+                check("RPKI", "fail", f"{p} origin AS{asn} is RPKI-invalid. Networks that check RPKI, many of the large "
+                      f"ones, reject it. {_why_invalid(asn, roas)} To fix it, create a ROA for {p} with origin AS{asn} in "
+                      f"your RIR's RPKI portal, or ask whoever holds the address space to.",
+                      key=f"reg|rpki|{p}", severity="critical", prefix=p)
         return rep
 
     # ------------------------------------------------------------------ events + change tracking
@@ -494,7 +548,9 @@ class RegistryWatch:
 
     def _sync_events(self, rep, now):
         """Open an event for each problem the report has that isn't open yet, and close those it no longer has. The
-        ones it couldn't judge (a lookup that got no answer) stay as they are."""
+        ones it couldn't judge (a lookup that got no answer) stay as they are. One whose severity changed is another
+        problem now (no ROA before, the wrong one now): it gets an event of its own, so that it's alerted and starts
+        when it happened."""
         eng = self.svc.engine
         current = {}
         for c in rep["checks"]:
@@ -502,14 +558,20 @@ class RegistryWatch:
                 current[c["key"]] = c
         open_now = {k: a for k, a in eng.anomalies.items() if k.startswith("reg|")}
         for key, c in current.items():
-            if key in open_now:   # still open: keep its wording current (it can change between releases)
-                row = eng.conn.execute("SELECT detail FROM events WHERE id=?", (open_now[key]["id"],)).fetchone()
+            a = open_now.get(key)
+            change = config._SEV[c["severity"]] - config._SEV.get(a["sev"], 0) if a else 0
+            if a and not change:   # still open: keep its wording current (it can change between releases)
+                row = eng.conn.execute("SELECT detail FROM events WHERE id=?", (a["id"],)).fetchone()
                 d = json.loads(row[0] or "{}") if row else {}
                 if row and d.get("note") != c["msg"]:
                     d["note"] = c["msg"]
                     eng.conn.execute("UPDATE events SET detail=?, title=? WHERE id=?",
-                                     (json.dumps(d), c["msg"].split(". ")[0][:180], open_now[key]["id"]))
+                                     (json.dumps(d), c["msg"].split(". ")[0][:180], a["id"]))
                 continue
+            if change > 0:   # worse: nothing was fixed, so no "resolved" alert
+                eng.close_quietly(key, now)
+            elif change < 0:
+                eng._close_event(a["id"], now)
             eid = eng._new_event(c["key"].split("|")[1] == "filter" and "filter_sim" or "registry", c["severity"],
                                  c["prefix"] or self.cfg.prefixes[0], now, c["msg"].split(". ")[0][:180],
                                  {"ext_key": key, "note": c["msg"], **{k: v for k, v in c["detail"].items()

@@ -12,7 +12,7 @@
 {% endif %}
 <div class="panel">
   <div class="toolbar">
-    <p class="muted" style="margin:0;flex:1">Checks the routing registries that providers use to build their filters, every {{ cfg.registry_minutes }} min. It looks at IRR route objects (RADB, ARIN, LEVEL3, NTTCOM, ALTDB, RIPE and others, via whois.radb.net), the as-sets that list AS{{ cfg.asn }}, a simulation of the filters your upstreams' transits would build, and RPKI. Problems open events: warnings for anything that can break or hijack your routing, FYI notices for the rest. Every change is logged below, so you can see when a registry changed before the effect shows up in BGP.</p>
+    <p class="muted" style="margin:0;flex:1">Checks the routing registries that providers use to build their filters, every {{ cfg.registry_minutes }} min. It looks at IRR route objects (RADB, ARIN, LEVEL3, NTTCOM, ALTDB, RIPE and others, via whois.radb.net), the as-sets that list AS{{ cfg.asn }}, a simulation of the filters your upstreams' transits would build, and RPKI. Problems open events: a critical one if your route is RPKI-invalid, warnings for anything else that can break or hijack your routing, FYI notices for the rest. Every change is logged below, so you can see when a registry changed before the effect shows up in BGP.</p>
     <form method="post" action="/registry/toggle" class="inline">
       <label><input type="checkbox" name="enabled" value="1" {{ 'checked' if reg_enabled }} {{ '' if is_admin else 'disabled' }} onchange="this.form.submit()"> {{ 'On' if reg_enabled else 'Off' }}</label>
     </form>

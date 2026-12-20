@@ -6,6 +6,16 @@ anything, and major releases may need you to read the notes before upgrading.
 
 ## [Unreleased]
 
+## [1.7.18] - 2026-12-20
+
+### Fixed
+- **An RPKI-invalid route is a critical alert now, as it was meant to be.** Many networks reject a route that a ROA makes invalid. But the registry watch looked for the status `invalid`, and RIPEstat answers `invalid_asn` or `invalid_length`, so you got a warning that said to create a ROA. Now the alert is critical, and it says which ROA is in the way and which one to create.
+  - Going from no ROA to a wrong one gets an event and an alert of its own. Until now it only changed the wording of the open *RPKI-unknown* notice, and nothing was sent.
+  - If your route is RPKI-invalid already, the first registry check after the update sends that alert.
+- **One wrong ROA no longer looks like several problems.** `whois.radb.net` leaves the route objects of RPKI-invalid routes out of its answers, so the same ROA also opened *No IRR route object*, reported the filters that would reject you for lack of one, and logged your route object as removed. The check finds it now, and the Registry page says that it's registered, but RPKI-invalid.
+- A ROA for AS0, which means that nobody may announce the prefix, is no longer reported as one that authorizes AS0 to originate it.
+- A RIPEstat answer without an RPKI state in it no longer counts as having no ROA. It's treated like no answer: your notices stay as they are until the next check.
+
 ## [1.7.17] - 2026-12-19
 
 ### Fixed
@@ -609,7 +619,8 @@ First public release.
 - Admin and viewer roles; all settings in the web UI.
 - Installer for Rocky / AlmaLinux / RHEL 9 and 10, `bgpcanary-update` with backups and rollback, `bgpcanary-uninstall`, and an in-app update notice.
 
-[Unreleased]: https://github.com/gregsowell/bgpcanary/compare/v1.7.17...HEAD
+[Unreleased]: https://github.com/gregsowell/bgpcanary/compare/v1.7.18...HEAD
+[1.7.18]: https://github.com/gregsowell/bgpcanary/compare/v1.7.17...v1.7.18
 [1.7.17]: https://github.com/gregsowell/bgpcanary/compare/v1.7.16...v1.7.17
 [1.7.16]: https://github.com/gregsowell/bgpcanary/compare/v1.7.15...v1.7.16
 [1.7.15]: https://github.com/gregsowell/bgpcanary/compare/v1.7.14...v1.7.15

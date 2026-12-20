@@ -552,7 +552,8 @@ ALERT_TYPES = [
              "below: it can't reconnect, or isn't back in sync. Clears once it's back.",
      "tuning": ["ris_live_alert_minutes"]},
     {"kind": "registry", "group": "Background checks", "name": "Registry problem", "sev": ("info", "warning", "critical"),
-     "check": "registry", "desc": "IRR route objects or RPKI problems for your space (missing, conflicting, invalid).",
+     "check": "registry", "desc": "A route object for your space is missing or conflicts, or your route has no ROA. "
+                                  "Critical when it's RPKI-invalid: many networks reject it then.",
      "tuning": ["registry_minutes"]},
     {"kind": "filter_sim", "group": "Background checks", "name": "Upstream filter simulation (FYI)", "sev": ("info",),
      "check": "registry", "desc": "A filter built from an upstream's as-set wouldn't include your prefix.", "tuning": []},

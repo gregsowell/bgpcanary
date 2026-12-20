@@ -23,6 +23,7 @@ OURS = f"route: {P1}\norigin: AS{ME}\nmnt-by: MAINT-EXAMPLE\nsource: RADB"
 THEIRS = f"route: {P1}\norigin: AS64509\nmnt-by: MAINT-OTHER\nsource: RADB"
 NOTHING = "%  No entries found for the selected source(s).\n\n\n"
 INTERNAL = "An internal error occurred while processing this query."
+NO_FILTER = "Filtering out RPKI invalids is disabled for !r and RIPE style queries for the rest of this connection."
 
 
 def a(text):
@@ -36,12 +37,14 @@ ANSWERS = {f"!r{P1},L": a(OURS), f"!gAS{ME}": a(P1), "!iAS-UP1,1": a(f"AS{ME} AS
 class Irrd(socketserver.ThreadingTCPServer):
     """The fake: `answers` by query ("D" or "no entries" for the rest), `asked` is every query it was sent, and `bad` is
     what goes wrong: {query: [what happens the first time, the second, ...]} (a single one means every time). What can
-    happen: "silent" (no answer, the connection stays open), "hang up", or the text to send before hanging up."""
+    happen: "silent" (no answer, the connection stays open), "hang up", or the text to send before hanging up.
+    `unfiltered`: the answers that differ once a connection has turned the RPKI filter off (!fno-rpki-filter)."""
     daemon_threads, allow_reuse_address = True, True
 
     def __init__(self):
         super().__init__(("127.0.0.1", 0), Handler)
         self.answers, self.bad, self.asked, self.over = dict(ANSWERS), {}, [], threading.Event()
+        self.unfiltered = {}
 
     def close(self):
         self.over.set()
@@ -51,7 +54,7 @@ class Irrd(socketserver.ThreadingTCPServer):
 
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
-        srv, several = self.server, False
+        srv, several, answers = self.server, False, self.server.answers
         while line := self.rfile.readline():
             q = line.decode().strip()
             if q == "!!":
@@ -69,7 +72,9 @@ class Handler(socketserver.StreamRequestHandler):
             if what is not None:
                 self.wfile.write(b"" if what == "hang up" else what.encode())
                 return
-            self.wfile.write(srv.answers.get(q, "D\n" if q.startswith("!") else NOTHING).encode())
+            if q == "!fno-rpki-filter" and q not in answers:
+                answers = {**answers, **srv.unfiltered, q: a(NO_FILTER)}
+            self.wfile.write(answers.get(q, "D\n" if q.startswith("!") else NOTHING).encode())
             if not several:
                 return
 

@@ -6,7 +6,7 @@ import json
 import statistics
 import time
 
-from . import changes, db, paths
+from . import causes, changes, db, paths
 
 PAD = 1800   # look this far before the start and after the end
 LONG = 6 * 3600   # a window longer than this: its route changes are spelled out around the start and the end only
@@ -53,32 +53,6 @@ def _upstream_mix(conn, prefix, ev, s, e, B):
     movers = paths.movers(json.loads(before["chains"] or "{}"), json.loads(worst["chains"] or "{}"), floor)[:4]
     return {"moments": [{"label": l, "ts": r["ts"], "visible": r["visible"], "mix": mix(r)} for l, r in moments],
             "upstreams": ups, "movers": movers}
-
-
-def _states(conn, prefix, moments):
-    """The RIS peers' stored routes toward `prefix` at each of `moments`, as db.state_at gives them for one:
-    {moment: rows}. state_at goes through the prefix's whole history, so it's asked once for the first of a run of
-    moments and the state is carried forward through the updates to the others; a moment more than LONG after the
-    one before it starts a new run (weeks of updates cost more to carry it through than to ask again)."""
-    out, want, i = {}, sorted(set(moments)), 0
-    while i < len(want):
-        j = i
-        while j + 1 < len(want) and want[j + 1] - want[j] <= LONG:
-            j += 1
-        cur = {(r["collector"], r["peer"]): dict(r) for r in db.state_at(conn, prefix, want[i])}
-        out[want[i]] = list(cur.values())
-        if j > i:
-            k = i + 1
-            for r in conn.execute("SELECT collector, peer, peer_asn, kind, path, ts FROM updates WHERE prefix=? AND ts>? "
-                                  "AND ts<=? ORDER BY ts, id", (prefix, want[i], want[j])):
-                while r["ts"] > want[k]:
-                    out[want[k]] = list(cur.values())
-                    k += 1
-                cur[(r["collector"], r["peer"])] = dict(r)
-            for t in want[k:j + 1]:
-                out[t] = list(cur.values())
-        i = j + 1
-    return out
 
 
 def _paths_of(rows, top=4):
@@ -215,20 +189,20 @@ def _net_moves(chs):
     return sorted(moves.items(), key=lambda x: -x[1]), back
 
 
-def _routes(conn, prefix, label, s, e, B, state):
+def _routes(conn, prefix, label, s, e, B, stretch=None):
     """What the RIS peers' routes to `prefix` did between `s` and `e`, whether or not it raised an event: the bursts
     of path changes that moved a fair share of the peers (the biggest BURSTS, oldest first, each with where it left
     them), how many smaller ones there were, the peers per upstream at both ends ("changed": the upstreams whose
     count differs) and who moved between the two (paths.movers over the buckets' chains). `B`: the bucket length; a
-    bucket holds the mix as it stood at its end. `state`: the peers' routes at `s` (db.state_at's rows). None when
-    nothing is stored for that stretch."""
+    bucket holds the mix as it stood at its end. `stretch`: the changes.Stretch from `s` to `e`, when the caller has
+    read it. None when nothing is stored for that stretch."""
     rows = db.fill_mix(conn, conn.execute("SELECT ts, visible, min_visible, upstreams, chains FROM buckets WHERE prefix=? "
                                           "AND ts>=? AND ts<=? ORDER BY ts", (prefix, s, e)), prefix)
     if not rows:
         return None
     first, last = rows[0], rows[-1]
     floor = max(3, int((first["visible"] or 0) * 0.02))
-    chs = changes.path_changes(conn, prefix, s, e, state=state)
+    chs = (stretch or changes.Stretch(conn, prefix, s, e)).changes()
     big, small = [], []
     for b in reversed(changes.bursts_of(chs)):   # (bursts_of lists the newest first)
         moves, back = _net_moves(b["changes"])
@@ -385,23 +359,22 @@ def _round_text(r):
                if r["odd"] == "loss" else f"median round trip {r['median_rtt']:.0f} ms (usually {r['usual_rtt']:.0f})"))
 
 
-def marks(conn, cfg, ev, label_of, name_of, state=None):
+def marks(conn, cfg, ev, label_of, name_of, stretch=None, now=None):
     """What an event's "around this event" lists, as moments for the timeline under its tree, oldest first:
     [{"t", "end" (None: a moment), "kind", "level", "text"}], an event's with its "id". The kinds: "routes", a burst
     of path changes (level "info"); "ping", a round that stood out ("critical" when probes got no reply, "warning"
     when it was slow); "event", another event that began in the window (its severity); "unheard", a stretch RIS
-    Live missed that isn't filled in yet. `state`: (prefix, db.state_at's rows at the window's start) when the
-    caller has read them, as the replay of that prefix has."""
+    Live missed that isn't filled in yet. `stretch`: a changes.Stretch the caller has read, used when it's the one
+    needed here (the replay's is, unless the event is long)."""
     ev = dict(ev)
-    now = time.time()
+    now = now or time.time()
     s, e = window(ev, now)
     prefix, _how = focus_prefix(conn, cfg, ev, s, e)
     spans, out, bursts, asns = _spans(ev, s, e, now), [], [], set()
     if prefix:
-        have = {s: state[1]} if state and state[0] == prefix else {}
-        have.update(_states(conn, prefix, [s0 for _span, s0, _e0 in spans if s0 not in have]))
         for span, s0, e0 in spans:
-            sp = _routes(conn, prefix, span, s0, e0, cfg.bucket_seconds, have[s0])
+            same = stretch and (stretch.prefix, stretch.start, stretch.end) == (prefix, s0, e0)
+            sp = _routes(conn, prefix, span, s0, e0, cfg.bucket_seconds, stretch if same else None)
             for b in (sp["bursts"] if sp else []):
                 bursts.append((sp, b))
                 asns.update(a for way, _n in b["moves"] for c in way if c for a in c if a)
@@ -426,6 +399,69 @@ def marks(conn, cfg, ev, label_of, name_of, state=None):
     return sorted(out, key=lambda m: m["t"])
 
 
+WINDOW_PINS = 30              # pins on the dashboard's timeline: with more they only cover each other
+WINDOW_BURST_DAYS = 31        # over longer windows a pin is hours wide: events only
+
+
+def window_bursts(st):
+    """The biggest bursts of route changes in a changes.Stretch, for window_marks: [{"prefix", "seen", "start", "end",
+    "peers", "moves", "back"}], at most WINDOW_PINS of at least 3 RIS peers (2% of a well-seen prefix's)."""
+    if st.end - st.start > WINDOW_BURST_DAYS * 86400:
+        return []
+    seen = sum(1 for r in st.state if r["kind"] == "A")
+    big = sorted((b for b in changes.bursts_of(st.changes()) if b["peers"] >= max(3, int(seen * 0.02))),
+                 key=lambda b: -b["peers"])[:WINDOW_PINS]
+    out = []
+    for b in big:
+        moves, back = _net_moves(b["changes"])
+        out.append({"prefix": st.prefix, "seen": max(seen, b["peers"]), "start": b["start"], "end": b["end"],
+                    "peers": b["peers"], "moves": moves, "back": back})
+    return out
+
+
+def window_marks(conn, prefixes, s, e, bursts, name_of):
+    """The pins for a stretch of time that isn't an event's (the dashboard's tree), like marks() for an event: the
+    events that began in it and the `bursts` of route changes (window_bursts, of each prefix), oldest first. When there
+    are more than WINDOW_PINS: the events by severity (the latest first), then the biggest bursts. A burst that an event about the routes
+    already tells of gets no pin of its own, and several prefixes moving at once share one."""
+    route_kinds = causes.ROUTE_KINDS
+    ps, kinds = ",".join("?" * len(prefixes)), ",".join("?" * len(route_kinds))
+    out, told, seen = [], [], set()
+    for r in conn.execute(f"SELECT id, kind, severity, prefix, start_ts, end_ts, title FROM events WHERE (prefix IS NULL OR "
+                          f"prefix IN ({ps})) AND start_ts>=? AND start_ts<=? AND (severity!='info' OR kind IN ({kinds})) "
+                          "ORDER BY start_ts, id", (*prefixes, s, e, *route_kinds)):
+        k = (r["kind"], r["prefix"], r["start_ts"], r["title"])
+        if k in seen:   # (stored twice by a release before 1.7.3)
+            continue
+        seen.add(k)
+        out.append(({"critical": 0, "warning": 1}.get(r["severity"], 3), -r["start_ts"],
+                    {"t": r["start_ts"], "end": r["end_ts"], "kind": "event", "level": r["severity"], "text": r["title"], "id": r["id"]}))
+        if r["kind"] in route_kinds:
+            told.append((r["prefix"], r["start_ts"]))
+    groups = []
+    for b in sorted(bursts, key=lambda b: b["start"]):
+        if any(p == b["prefix"] and b["start"] - 120 <= t <= b["end"] + 120 for p, t in told):
+            continue
+        if groups and b["start"] <= max(x["end"] for x in groups[-1]) + 120:
+            groups[-1].append(b)
+        else:
+            groups.append([b])
+    tops = [(max(g, key=lambda b: b["peers"]), len({b["prefix"] for b in g}) - 1) for g in groups]
+    names = name_of({a for b, _n in tops for way, _k in b["moves"] for c in way if c for a in c if a} or {0})
+    for b, others in tops:
+        text = changes.burst_text(b, names)
+        out.append((2, -b["peers"], {
+            "t": b["start"], "end": b["end"], "kind": "routes", "level": "info",
+            "text": f"{b['peers']} of {b['seen']} RIS peers changed their path to {b['prefix']}"
+                    + (f", and {others} other prefix{'' if others == 1 else 'es'} moved too" if others else "")
+                    + (f": {text}" if text else "") + (f" ({b['back']} ended where they began)" if b["back"] else "")}))
+    out = [m for _r, _n, m in sorted(out, key=lambda x: x[:2])[:WINDOW_PINS]]
+    out += [{"t": a, "end": b, "kind": "unheard", "level": "info",
+             "text": "RIS Live wasn't being received, and RIPE's archive hasn't filled this stretch in yet"}
+            for a, b in _unheard(conn, None, [(None, s, e)])["open"]]
+    return sorted(out, key=lambda m: m["t"])
+
+
 def collect(conn, cfg, ev, atlas_payload, nbrs, label_of, name_of):
     """Evidence for one event. `atlas_payload(conn, target, s, e, msm, nbrs=)` builds traceroute views;
     `label_of(target)` gives a baseline target's label; `name_of(asns)` returns {asn: name}."""
@@ -446,11 +482,8 @@ def collect(conn, cfg, ev, atlas_payload, nbrs, label_of, name_of):
     if prefix:
         B = cfg.bucket_seconds
         out["mix"] = _upstream_mix(conn, prefix, ev, s, e, B)
-        # the peers' routes at every moment looked at below, from one read of the stored history
-        at = [m["ts"] + B for m in out["mix"]["moments"]] if out["mix"] else []   # (a bucket's mix is the one at its end)
-        states = _states(conn, prefix, at + [s0 for _span, s0, _e0 in spans])
         for span, s0, e0 in spans:
-            sp = _routes(conn, prefix, span, s0, e0, B, states[s0])
+            sp = _routes(conn, prefix, span, s0, e0, B)
             if sp:
                 around["routes"].append(sp)
                 asns.update(sp["upstreams"])
@@ -460,7 +493,7 @@ def collect(conn, cfg, ev, atlas_payload, nbrs, label_of, name_of):
             asns.update(out["mix"]["upstreams"])
             asns.update(a for m in out["mix"]["movers"] for a in (m["asn"], m["from"], m["to"]) if a)
             for m in out["mix"]["moments"]:
-                ps = _paths_of(states[m["ts"] + B])
+                ps = _paths_of(db.state_at(conn, prefix, m["ts"] + B))   # (a bucket's mix is the one at its end)
                 out["paths"].append({"label": m["label"], "ts": m["ts"], "groups": ps})
                 for g in ps:
                     asns.add(g["upstream"])
@@ -549,6 +582,7 @@ def collect(conn, cfg, ev, atlas_payload, nbrs, label_of, name_of):
                 f"AS{u} {out['mix']['moments'][0]['mix'].get(u, 0)}→{m['mix'].get(u, 0)}" for u in out["mix"]["upstreams"])
                 + (f"; behind it: {who}" if who else "")))
     out["timeline"] = sorted(tl, key=lambda x: x[0])
+    out["causes"] = causes.find(conn, cfg, ev, out, now)
     return out
 
 
@@ -652,6 +686,22 @@ def around_text(d, cap=None):
     return L
 
 
+def causes_text(d):
+    """The report's "possible causes" part (causes.find's answer), as lines. Not what to check next: that's for whoever
+    runs the network, and a report goes to a provider."""
+    cs = d.get("causes")
+    if not cs or not (cs["list"] or cs["ruled_out"]):
+        return []
+    L = ["", "POSSIBLE CAUSES (worked out by fixed rules from this report's data, seen from outside: they can be wrong)", "-" * 72]
+    for c in cs["list"]:
+        L.append(f"{c['level'].capitalize()}: {c['title']}")
+        L.extend(f"  - {f}" for f in c["facts"])
+    if cs["ruled_out"]:
+        L.append("Looked at, and it doesn't fit:")
+        L.extend(f"  - {r}" for r in cs["ruled_out"])
+    return L
+
+
 def as_text(cfg, ev, d, link=""):
     """Plain-text evidence report (to attach to a ticket with a provider)."""
     nm = lambda a: f"AS{a}" + (f" ({d['names'].get(a, '').split(' ')[0]})" if d["names"].get(a) else "") if a else "unknown"
@@ -674,6 +724,7 @@ def as_text(cfg, ev, d, link=""):
         w(det["note"])
 
     L.extend(around_text(d))
+    L.extend(causes_text(d))
     w("")
     w("TIMELINE (UTC)")
     w("-" * 72)

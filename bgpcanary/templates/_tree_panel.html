@@ -24,6 +24,7 @@
   </div>
   {% include "_tree_body.html" %}
   <p class="muted" style="margin:4px 0 0;font-size:12px">The tree starts at your AS and follows each RIS peer's AS path outward; the slider starts at "now", and while it sits there the tree refreshes every minute.
+  Click a branch to fold what's behind it, or to open it again. Drag across the timeline under the tree to zoom in on a stretch (double-click it to zoom out).
   {% if sel|length > 1 %}It shows the prefixes selected at the top of the page. Each branch carries one strand per prefix in that prefix's color (the same colors as the visibility chart), and a <strong>dashed strand</strong> means that prefix is <em>missing</em> on a branch that carries the others (the node turns orange), the typical sign of a filter that knows one of your prefixes but not another.{% if sel|length > 6 %} When more prefixes are selected than the "Separate strands" setting (6 unless you change it, up to 12), they are combined into a single strand.{% endif %}{% endif %}
   Colors compare each branch with the start of the window, or with the healthiest point if you choose that: green is a new branch, orange lost more than half its peers, red dashed dropped out. The second layer lists each upstream's main transits and peers from the global table; red dotted branches marked "not carrying you" reach your upstream's own routes but none of yours.</p>
 </div>

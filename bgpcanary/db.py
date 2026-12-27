@@ -118,7 +118,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     created REAL NOT NULL,
     seen REAL NOT NULL,
     ip TEXT,
-    agent TEXT
+    agent TEXT,
+    keep INTEGER NOT NULL DEFAULT 1          -- 0 = signed in without "Keep me signed in" (auth.SESSION_SHORT)
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(username);
 
@@ -216,6 +217,8 @@ def init(path: str) -> None:
         conn.execute("ALTER TABLE users ADD COLUMN must_change INTEGER NOT NULL DEFAULT 0")
     if "session_ver" not in cols:   # bumped on password / role changes: older sessions stop working
         conn.execute("ALTER TABLE users ADD COLUMN session_ver INTEGER NOT NULL DEFAULT 0")
+    if "keep" not in {r["name"] for r in conn.execute("PRAGMA table_info(sessions)")}:   # 1.7.19
+        conn.execute("ALTER TABLE sessions ADD COLUMN keep INTEGER NOT NULL DEFAULT 1")   # (as every session was)
     # Before 1.2.2 a failed webhook's error text could include its (secret) URL: keep only scheme + host.
     from .alerts import mask_urls
     for r in conn.execute("SELECT id, error FROM alert_log WHERE error LIKE '%http%://%'").fetchall():
@@ -239,13 +242,46 @@ def kv_set(conn, k, v):
     conn.execute("INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, json.dumps(v)))
 
 
+# One step per RIS peer along idx_updates_prefix_peer: `walk` holds a row of each peer that has any for the prefix (the
+# next peer on the same collector, or else the first one on the next collector), and one lookup down the same index
+# then gives that peer's latest row. (Comparing both columns at once, (collector, peer) > (...), reads better, but
+# SQLite only uses the index's first column for it.)
+_STATE_AT = """
+WITH RECURSIVE walk(id) AS (
+  SELECT (SELECT id FROM updates WHERE prefix=:prefix ORDER BY collector, peer LIMIT 1)
+  UNION ALL
+  SELECT COALESCE(
+      (SELECT n.id FROM updates n WHERE n.prefix=:prefix AND n.collector=u.collector AND n.peer>u.peer
+       ORDER BY n.peer LIMIT 1),
+      (SELECT n.id FROM updates n WHERE n.prefix=:prefix AND n.collector>u.collector
+       ORDER BY n.collector, n.peer LIMIT 1))
+  FROM walk JOIN updates u ON u.id=walk.id)
+SELECT r.collector, r.peer, r.peer_asn, r.kind, r.path, r.ts
+FROM walk JOIN updates u ON u.id=walk.id JOIN updates r ON r.id=(
+  SELECT id FROM updates WHERE prefix=:prefix AND collector=u.collector AND peer=u.peer AND ts<=:ts
+  ORDER BY ts DESC, id DESC LIMIT 1)
+"""
+
+
 def state_at(conn, prefix, ts):
-    """Latest update per (collector, peer) for `prefix` at or before `ts`."""
-    return conn.execute(
-        "SELECT collector, peer, peer_asn, kind, path, ts FROM ("
-        " SELECT collector, peer, peer_asn, kind, path, ts,"
-        "  ROW_NUMBER() OVER (PARTITION BY collector, peer ORDER BY ts DESC, id DESC) rn"
-        " FROM updates WHERE prefix=? AND ts<=?) WHERE rn=1", (prefix, ts)).fetchall()
+    """Latest update per (collector, peer) for `prefix` at or before `ts`, by collector and peer. A few hundred RIS
+    peers have a row each here, out of the hundreds of thousands stored: they're stepped through one by one, so it
+    takes milliseconds however long the history is."""
+    return conn.execute(_STATE_AT, {"prefix": prefix, "ts": ts}).fetchall()
+
+
+def updates_between(conn, prefix, start, end):
+    """The rows stored for `prefix` after `start`, up to `end`, oldest first.
+
+    Left to itself SQLite finds them by prefix and then sorts them, which goes through the prefix's whole history
+    however short the stretch is. Found by time (the + keeps it off the prefix's index) they come in order and
+    nothing outside the stretch is read, but other prefixes' rows are. So it's by time, except for a long stretch on
+    a site where this prefix is a small part of what's stored."""
+    n = lambda where, *a: conn.execute(f"SELECT COUNT(*) FROM (SELECT 1 FROM updates WHERE {where})", a).fetchone()[0]   # noqa: E731
+    span = "ts>? AND ts<=?"
+    by_time = n(span + " LIMIT 20000", start, end) < 20000 or n(span, start, end) < 3 * n("prefix=?", prefix)
+    return conn.execute(f"SELECT ts, collector, peer, peer_asn, kind, path, source FROM updates WHERE "
+                        f"{'+' if by_time else ''}prefix=? AND {span} ORDER BY ts, id", (prefix, start, end)).fetchall()
 
 
 # A bucket stores its chains / upstreams JSON only when it changes: NULL means "the same as this prefix's bucket

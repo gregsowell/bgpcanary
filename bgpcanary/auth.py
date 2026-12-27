@@ -82,6 +82,7 @@ def delete_user(conn, username):
 
 # ---------------------------------------------------------------- server-side sessions
 SESSION_IDLE = 7 * 86400    # unused this long: signed out (the cookie's own lifetime)
+SESSION_SHORT = 12 * 3600   # ...or this long, without "Keep me signed in" (its cookie also ends with the browser)
 SESSION_MAX = 30 * 86400    # and everyone signs in again at least every 30 days
 _TOUCH_EVERY = 300          # "last seen" is written at most every 5 minutes per session
 
@@ -90,26 +91,31 @@ def _sid_hash(sid):
     return hashlib.sha256(sid.encode()).hexdigest()
 
 
-def new_session(conn, username, ip="", agent=""):
-    """Start a session for a successful login; returns the id to put in the (signed) cookie."""
+def new_session(conn, username, ip="", agent="", keep=True):
+    """Start a session for a successful login; returns the id to put in the (signed) cookie. `keep`: "Keep me signed
+    in" was ticked."""
     sid = secrets.token_urlsafe(32)
     now = time.time()
-    conn.execute("DELETE FROM sessions WHERE seen < ? OR created < ?", (now - SESSION_IDLE, now - SESSION_MAX))
-    conn.execute("INSERT INTO sessions(id, username, created, seen, ip, agent) VALUES(?,?,?,?,?,?)",
-                 (_sid_hash(sid), username, now, now, (ip or "")[:64], (agent or "")[:200]))
+    conn.execute("DELETE FROM sessions WHERE seen < ? OR created < ? OR (keep=0 AND seen < ?)",
+                 (now - SESSION_IDLE, now - SESSION_MAX, now - SESSION_SHORT))
+    conn.execute("INSERT INTO sessions(id, username, created, seen, ip, agent, keep) VALUES(?,?,?,?,?,?,?)",
+                 (_sid_hash(sid), username, now, now, (ip or "")[:64], (agent or "")[:200], int(bool(keep))))
     conn.commit()
     return sid
 
 
-def session_valid(conn, username, sid):
-    """Is `sid` a live session of `username`? (Expired or ended sessions aren't.)"""
+def session_valid(conn, username, sid, automatic=False):
+    """Is `sid` a live session of `username`? (Expired or ended sessions aren't.) `automatic`: a request that pages also
+    make by themselves, every minute. It's no use of the site for a session without "Keep me signed in": a page left open
+    on a shared computer would keep that one going."""
     if not isinstance(sid, str) or not 20 <= len(sid) <= 100:
         return False
     h, now = _sid_hash(sid), time.time()
-    r = conn.execute("SELECT username, created, seen FROM sessions WHERE id=?", (h,)).fetchone()
-    if not r or r["username"] != username or r["seen"] < now - SESSION_IDLE or r["created"] < now - SESSION_MAX:
+    r = conn.execute("SELECT username, created, seen, keep FROM sessions WHERE id=?", (h,)).fetchone()
+    if not r or r["username"] != username or r["created"] < now - SESSION_MAX \
+            or r["seen"] < now - (SESSION_IDLE if r["keep"] else SESSION_SHORT):
         return False
-    if now - r["seen"] > _TOUCH_EVERY:
+    if now - r["seen"] > _TOUCH_EVERY and (r["keep"] or not automatic):
         conn.execute("UPDATE sessions SET seen=? WHERE id=?", (now, h))
         conn.commit()
     return True

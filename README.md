@@ -28,6 +28,7 @@ networks.
 - **Connectivity tree:**
   - An interactive map from your ASN out through your upstreams and their carriers, showing who carries you and who doesn't (a neighbour that reaches you some other way, like your own peer, isn't flagged), and for a month, which networks your upstreams are no longer peered with.
   - Several prefixes in one tree, one colored strand each, so a filter that drops just one of them stands out.
+  - Go back to any moment in the last 90 days, zoom in on a stretch of the timeline, fold branches or leave out upstreams, and export what you see as a GIF or an MP4, with captions that say what's going on.
 - **Path finder:**
   - enter an IP address, prefix, AS number or host name to see the known AS paths between your network and theirs as a tree, built from what RIS (and optionally Route Views) peers see toward each of you, with the shortest one highlighted. The paths follow how networks pass traffic on (a peer carries it only to its own customers), and peerings that RIS can't see but PeeringDB makes possible are shown dotted;
   - a traceroute from the bgpcanary server marks the path your traffic takes, each hop with its network, exchange (from PeeringDB), name and the delay it adds, and a RIPE Atlas probe in their network traces the path back to you;
@@ -55,8 +56,9 @@ networks.
   - several targets compared side by side (for example, each border router's peering address);
   - one-off tests to any address.
 - **The whole picture around an event:** every event page opens with what else went on in the half hour around it, whether or not that raised an alert of its own: which RIS peers changed path and where they went, the ping rounds that stood out, every other event, and what wasn't heard live. An alert about an address outside your prefixes shows your prefix's tree too, and the tree's timeline carries a pin for each of them.
-- **Evidence for providers:** every event page collects the timeline, upstream mix, raw AS paths, Route Views output and Atlas results. One click turns it all into a PDF to send to the provider, with the path tree pictured before the event, at its peak and now; another makes a five-second GIF of the tree from just before the event to just after it. A plain-text report is there too.
-- **Events replayed together:** tick several events and watch them one after another in the connectivity tree, with the quiet time between them cut out.
+- **Possible causes:** what the evidence of an event points to, in plain words, with the facts behind each cause and what to check next. They come from fixed rules, and no network is named just for being on the path.
+- **Evidence for providers:** every event page collects the timeline, upstream mix, raw AS paths, Route Views output and Atlas results. One click turns it all into a PDF to send to the provider, with the path tree pictured before the event, at its peak and now; another makes a five-second GIF or MP4 of the tree from just before the event to just after it. A plain-text report is there too.
+- **Events replayed together:** tick several events and watch them one after another in the connectivity tree, with the quiet time between them cut out. The list downloads as a CSV file for a spreadsheet.
 - **A JSON API** for your own scripts and dashboards, with per-user tokens: the monitor's status, the events, and what a neighbouring network is to you ([docs/API.md](docs/API.md)).
 - **A built-in MCP server**, off until you turn it on, so an AI assistant (Claude Code, Cursor, VS Code, Claude Desktop) can ask your bgpcanary what's wrong, what happened and what a network is to you, read-only ([docs/MCP.md](docs/MCP.md)).
 - **Multi-prefix and IPv6.** Viewer and admin roles. Everything configurable in the web UI.
@@ -155,6 +157,12 @@ rate limits are respected, and the RIPEstat requests identify themselves. Please
 
 bgpcanary is made by [The Brothers WISP](https://thebrotherswisp.com). If it helps your network, please
 support us on [Patreon](https://www.patreon.com/thebrotherswisp).
+
+## Thanks
+
+To [Kintoyyy](https://github.com/Kintoyyy), whose [fork of bgpcanary](https://github.com/Kintoyyy/bgpcanary) inspired
+most of 1.7.19: possible causes, MP4 export with captions, zooming, folding and choosing upstreams in the tree, the
+dashboard's pins, the CSV export, "Keep me signed in" and faster route lookups. The code here is bgpcanary's own.
 
 ## License
 

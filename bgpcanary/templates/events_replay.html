@@ -35,7 +35,8 @@
   <p class="muted" style="margin:4px 0 0;font-size:12px">The tree starts at your AS and follows each RIS peer's AS path
     outward. Line thickness is the number of peers using a branch at the selected time. Colors compare each branch with
     the healthiest moment in the replay (the dotted green line on the timeline): orange means it lost more than half
-    its peers, red dashed means it dropped out completely. The shaded stretches on the timeline are the events.</p>
+    its peers, red dashed means it dropped out completely. The shaded stretches on the timeline are the events: drag
+    across it to zoom in on a stretch, double-click it to zoom out. Click a branch to fold it.</p>
 </div>
 <script src="/static/replay.js?v={{ version }}"></script>
 <script>document.addEventListener("DOMContentLoaded", () => initStitched({{ ids|tojson }}));</script>

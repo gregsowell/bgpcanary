@@ -107,6 +107,7 @@ smtp_host = "smtp.example.com"
 smtp_port = 587
 starttls = true
 ssl = false                  # true for implicit TLS (port 465)
+tls_verify = true            # false: don't check the certificate (your own server with a self-signed one)
 username = ""
 password = ""
 from = "bgpcanary@example.com"

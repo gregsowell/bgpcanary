@@ -13,7 +13,7 @@
     return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())} ${tzName}`;
   };
   const fmtAxis = (ts, span) => {
-    const d = new Date(ts * 1000), hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+    const d = new Date(ts * 1000), hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}` + (span < 900 ? `:${pad2(d.getSeconds())}` : "");
     return span > 2 * 86400 ? `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${hm}` : hm;
   };
   const ago = s => {
@@ -76,6 +76,26 @@
     : m.level === "critical" ? th.crit : m.level === "warning" ? th.warn : th.muted);
   const markSpan = m => m.end != null && m.end > m.t && (m.kind !== "event" || m.level !== "info");
 
+  // The caption on each frame of an export (`ts`: the frames' moments, `ms`: how long each is shown), from what the
+  // timeline holds (Replay.items). A frame answers for everything since the one before it, and shows the worst of that
+  // (the page's own event before all else). A caption stays up long enough to read; after that comes what is still
+  // going on then, if anything is.
+  const CAPTION_MS = 2500, RANK = { critical: 1, warning: 2, routes: 3, info: 4, quiet: 5 };
+  function captions(items, ts, ms) {
+    const rank = x => (x.own ? 0 : RANK[x.level]);
+    const worst = xs => xs.slice().sort((a, b) => rank(a) - rank(b) || b.t - a.t)[0] || null;
+    let cur = null, shown = 0;
+    return ts.map((t, i) => {
+      const going = items.filter(x => x.t <= t && x.end != null && x.end >= t);
+      const fresh = i ? items.filter(x => x.t > ts[i - 1] && x.t <= t) : going.concat(items.filter(x => x.t === t && x.end == null));
+      const next = worst(fresh);
+      if (next && (!cur || shown >= CAPTION_MS || rank(next) <= rank(cur))) { cur = next; shown = 0; }
+      else if (cur && shown >= CAPTION_MS && !going.includes(cur)) { cur = worst(going); shown = 0; }
+      shown += ms[i];
+      return cur;
+    });
+  }
+
   class Replay {
     constructor(data, baseMode) {
       this.D = data;
@@ -95,6 +115,7 @@
       this.cur = Int32Array.from(data.init);
       this.ptr = 0;
       this.t = data.start;
+      this.view = null;   // the part of the window the timeline is zoomed in on ([from, to]); null: all of it
       // several prefixes in one tree: each peer entry belongs to one prefix
       this.pp = data.peer_prefix ? Int32Array.from(data.peer_prefix) : null;
       this.np = data.prefixes ? data.prefixes.length : 1;
@@ -106,6 +127,8 @@
       this.total0 = Math.max(1, ...this.visSeries.map(v => v[1]));
       this.setBase(baseMode);
     }
+    get from() { return this.view ? this.view[0] : this.D.start; }
+    get to() { return this.view ? this.view[1] : this.D.end; }
     originOk(j) { return j >= 0 && this.paths[j][this.paths[j].length - 1] === this.D.asn; }
     _visibleNow(state) { let n = 0; for (const j of state) if (this.originOk(j)) n++; return n; }
     _visibilitySeries() {
@@ -149,7 +172,10 @@
       this.seek(this.D.start); this.seek(this.baseT);
       this.baseState = Int32Array.from(this.cur);
       this.seek(this.D.start); this.seek(keep);
-      if (this.dchains) this.base = this.countsFor(this.baseState, this.dchains);
+      if (this.dchains) {
+        this.base = this.countsFor(this.baseState, this.dchains);
+        this.baseAll = this.countsFor(this.baseState, this.chains);   // (every branch, drawn or not: see draw)
+      }
     }
     // An event's healthiest point: the latest moment at which the most RIS peers saw the prefix, before the route
     // changes leading into the event began. An event can be dated after its first changes (one only seen at the
@@ -180,7 +206,12 @@
     visible() { return this._visibleNow(this.cur); }
 
     // ---- tree structure -------------------------------------------------------------
-    build(depth, topN, nbrs = "all") {
+    // `look`: what the person did to the tree, as sets of branch keys: "closed" (folded: what's behind it isn't drawn),
+    // "opened" (every branch behind it, not just the biggest) and "hidden" (your ways in that are left out).
+    // When that would leave out every way in there is, none is.
+    build(depth, topN, nbrs = "all", look = {}) {
+      const { closed = new Set(), opened = new Set() } = look;
+      let hidden = look.hidden || new Set();
       this.depth = depth; this.nbrs = nbrs;
       const key = (r, l) => r.slice(0, l + 1).join(">");
       this.chains = this.rev.map(r => {
@@ -197,7 +228,8 @@
         this.seek(this.D.start + (this.D.end - this.D.start) * k / S);
         for (const [n, c] of this.countsFor(this.cur, this.chains)) if (c > (maxC.get(n) || 0)) maxC.set(n, c);
       }
-      for (const [n, c] of this.countsFor(this.baseState, this.chains)) if (c > (maxC.get(n) || 0)) maxC.set(n, c);
+      this.baseAll = this.countsFor(this.baseState, this.chains);
+      for (const [n, c] of this.baseAll) if (c > (maxC.get(n) || 0)) maxC.set(n, c);
       this.seek(this.D.start); this.seek(keep);
       const kids = new Map(), all = new Set();
       const addEdge = (p, c) => { all.add(p); all.add(c); if (!kids.has(p)) kids.set(p, new Set()); kids.get(p).add(c); };
@@ -248,6 +280,7 @@
           }
         }
       }
+      if ([...(kids.get(rootKey) || [])].every(k => hidden.has(k))) hidden = new Set();
       this.pinned = pinned;
       this.maxC = maxC;
       const pw = k => (pinned.get(k) || {}).power || 0;
@@ -261,10 +294,18 @@
         shown.set(k, { key: k, level, asn: Number(last), xg, parent, children: [], max: maxC.get(k) || 0 });
         disp.set(k, k);
         if (parent) shown.get(parent).children.push(k);
-        const ch = [...(kids.get(k) || [])].sort((a, b) => ((maxC.get(b) || 0) - (maxC.get(a) || 0)) || (pw(b) - pw(a)));
+        const ch = [...(kids.get(k) || [])].filter(c => !hidden.has(c))
+          .sort((a, b) => ((maxC.get(b) || 0) - (maxC.get(a) || 0)) || (pw(b) - pw(a)));
+        shown.get(k).foldable = level > 0 && ch.length > 0;
+        if (closed.has(k) && shown.get(k).foldable) {   // folded: the paths behind it end here
+          const behind = [...ch];
+          for (const c of behind) { disp.set(c, k); behind.push(...(kids.get(c) || [])); }   // (it grows as it goes)
+          shown.get(k).hides = behind.length + (folds.get(k) || []).length;
+          return;
+        }
         const top = [], rest = [];
         let free = 0;
-        const cap = last.startsWith("x:") ? Math.max(topN, 40) : topN;   // an exchange's peers stay unfolded
+        const cap = opened.has(k) ? Infinity : last.startsWith("x:") ? Math.max(topN, 40) : topN;   // an exchange's peers stay unfolded
         for (const c of ch) {
           if (pinned.has(c) || isX(c)) top.push(c);
           else if (free++ < cap) top.push(c);
@@ -289,9 +330,20 @@
       roots.sort((a, b) => (maxC.get(b) || 0) - (maxC.get(a) || 0)).forEach(r => visit(r, 0, null));
       this.shown = shown;
       this.roots = roots;
+      // your ways in, for the tick boxes above the tree: the biggest first
+      this.ways = [...(kids.get(rootKey) || [])].sort((a, b) => (maxC.get(b) || 0) - (maxC.get(a) || 0)).map(k => {
+        const part = k.split(">")[1];
+        return { key: k, asn: part === "x" ? null : Number(part), max: maxC.get(k) || 0, hidden: hidden.has(k) };
+      });
+      this.nHidden = this.ways.filter(w => w.hidden).length;
       this.dchains = this.chains.map(c => {
         const out = [];
-        for (const k of c) { const d = disp.get(k); if (!out.length || out[out.length - 1] !== d) out.push(d); if (d.endsWith("*")) break; }
+        for (const k of c) {
+          const d = disp.get(k);
+          if (d === undefined) break;   // (a way in that's left out)
+          if (!out.length || out[out.length - 1] !== d) out.push(d);
+          if (d.endsWith("*")) break;
+        }
         return out;
       });
       this.base = this.countsFor(this.baseState, this.dchains);
@@ -353,10 +405,10 @@
     }
 
     // ---- drawing ---------------------------------------------------------------------
-    size(W) {
+    size(W, opts = {}) {
       const rowH = this.rowH || 20;   // "Fit to screen" packs rows tighter
       const extra = (this.chips(W).lines - 1) * 20;
-      return { W, H: 86 + extra + Math.max(this.rows, 3) * rowH + 24 + 70, rowH, extra };
+      return { W, H: 86 + extra + Math.max(this.rows, 3) * rowH + 24 + (opts.captions ? 28 : 0) + 70, rowH, extra };
     }
     // header chips (one per prefix), wrapped onto more lines when they don't fit across
     chips(W) {
@@ -374,18 +426,21 @@
       });
       return { at, lines: line + 1 };
     }
-    // What the timeline holds at moment t, for the tooltip over it and the line under the slider: the marks within
-    // `tol` seconds of it (a stretch counts all along), and the shaded events that aren't marks themselves.
-    at(t, tol) {
+    // What the timeline holds, oldest first: the marks, and the shaded events that aren't marks themselves. "end": null
+    // for a moment.
+    items() {
       const marked = new Set(this.marks.filter(m => m.id != null).map(m => m.id));
-      const out = this.marks.filter(m => t >= m.t - tol && t <= (markSpan(m) ? m.end : m.t) + tol)
-        .map(m => ({ t: m.t, level: m.kind === "routes" ? "routes" : m.kind === "unheard" ? "quiet" : m.level, label: MARKS[m.kind] || "Event", text: m.text }));
+      const out = this.marks.map(m => ({ t: m.t, end: markSpan(m) ? m.end : null, id: m.id, label: MARKS[m.kind] || "Event", text: m.text,
+                                         level: m.kind === "routes" ? "routes" : m.kind === "unheard" ? "quiet" : m.level }));
       for (const e of this.events) {
-        if (marked.has(e.id) || t < e.start - tol || t > (e.end || this.D.end) + tol) continue;
-        out.push({ t: e.start, level: e.severity, label: this.ev && e.id === this.ev.id ? "This event" : "Event", text: e.title, own: !!this.ev && e.id === this.ev.id });
+        if (marked.has(e.id)) continue;
+        const own = !!this.ev && e.id === this.ev.id;
+        out.push({ t: e.start, end: e.end || this.D.end, id: e.id, label: own ? "This event" : "Event", text: e.title, level: e.severity, own });
       }
       return out.sort((a, b) => a.t - b.t);
     }
+    // ...and at moment t, within `tol` seconds (a stretch counts all along): the tooltip over it, the line under the slider
+    at(t, tol) { return this.items().filter(x => t >= x.t - tol && t <= (x.end == null ? x.t : x.end) + tol); }
     phase() {
       const ev = this.ev;
       if (ev) {
@@ -402,9 +457,11 @@
     real(t) { return realT(this.D, t); }
     // the time to show for a moment of the replay (events replayed together: a cut says how much it skipped)
     when(t) { const c = inCut(this.D, t); return c ? `✂ ${durText(c.skipped)} skipped` : fmt(this.real(t)); }
+    // `opts`, for an export's frames: "footer", a line under the strip; "captions", room for a line above it, and
+    // "caption", what it says (an item)
     draw(ctx, W, opts = {}) {
       const th = theme();
-      const { H, rowH, extra } = this.size(W);
+      const { H, rowH, extra } = this.size(W, opts);
       const counts = this.countsFor(this.cur, this.dchains);
       const total = Math.max(this.total0, 1);
       const vis = this.visible();
@@ -464,16 +521,21 @@
         ? ["You", "Upstreams · exchanges", "Their transits & peers · exchange", "Next hop out · your peers", "Further out", "Further out", "Further out"]
         : ["You", "Your upstreams", "Their transits & peers", "Next hop out", "Further out", "Further out", "Further out"];
       ctx.font = "600 11px system-ui, sans-serif"; ctx.fillStyle = th.muted;
-      for (let l = 0; l <= this.depth; l++) ctx.fillText(COLS[l].toUpperCase(), left + l * colW - (l ? 4 : 0), 68 + extra);
+      for (let l = 0; l <= this.depth; l++) {   // (ways in that were left out: said where they'd be)
+        ctx.fillText(COLS[l].toUpperCase() + (l === 1 && this.nHidden ? ` (${this.nHidden} LEFT OUT)` : ""), left + l * colW - (l ? 4 : 0), 68 + extra);
+      }
       ctx.strokeStyle = th.border; ctx.lineWidth = 1;
       ctx.beginPath(); ctx.moveTo(16, 77 + extra); ctx.lineTo(W - 16, 77 + extra); ctx.stroke();
       this.reach = this._reachNow();
       // a network that dropped out on one branch and gained the same on another branch moved; it isn't lost
-      const byAsn = new Map();
-      for (const [k, n] of this.shown) {
-        if (n.level < 2 || n.xg || n.others || n.folded || typeof n.asn !== "number") continue;
-        if (!byAsn.has(n.asn)) byAsn.set(n.asn, []);
-        byAsn.get(n.asn).push({ k, c: counts.get(k) || 0, b: this.base.get(k) || 0 });
+      // (looked for on every branch, drawn or not: folding a branch or leaving one out makes nothing look lost)
+      const byAsn = new Map(), every = this.countsFor(this.cur, this.chains), everyBase = this.baseAll;
+      for (const k of new Set([...every.keys(), ...everyBase.keys()])) {
+        if (k.includes("|")) continue;   // (a prefix's own count)
+        const hop = k.split(">"), asn = Number(hop[hop.length - 1]);
+        if (hop.length < 3 || !isFinite(asn)) continue;
+        if (!byAsn.has(asn)) byAsn.set(asn, []);
+        byAsn.get(asn).push({ k, c: every.get(k) || 0, b: everyBase.get(k) || 0 });
       }
       const hopOf = k => k.split(">").slice(-2, -1)[0];   // the branch's next hop toward you
       const movedTo = k => {   // a branch with no peers left: the branch of the same network that gained what it lost
@@ -569,6 +631,7 @@
           const nm = (this.D.names[n.asn] || "").split(/[ ,]/)[0];
           label = `AS${n.asn}${n.level === 0 && n.asn === this.D.asn ? " (you)" : nm ? " " + nm.slice(0, 14) : ""}`;
         }
+        if (n.hides) label = `${label} (${n.hides} folded)`;
         ctx.font = (n.level <= 1 || n.xg ? "600 " : "") + "12px system-ui, sans-serif";
         ctx.fillStyle = st === "idle" || st === "lost" || soft(st) ? th.muted : th.text;
         const lxp = x + r + 5;
@@ -599,41 +662,60 @@
         this.hit.push({ x, y, r: Math.max(r, 6), k, n, c, b });
       }
       // timeline strip with event shading and visibility
-      const ty = H - 70, th2 = 44, tx0 = 16, tx1 = W - 16, span = this.D.end - this.D.start;
-      const X = t => tx0 + (t - this.D.start) / span * (tx1 - tx0);
+      const ty = H - 70, th2 = 44, tx0 = 16, tx1 = W - 16, v0 = this.from, v1 = this.to, span = v1 - v0;
+      const X = t => tx0 + (t - v0) / span * (tx1 - tx0);
+      if (opts.caption) {   // an export's frame: what the timeline says at that moment, above the pins
+        const cap = opts.caption, cy = ty - 42;
+        ctx.fillStyle = markColor({ kind: cap.level === "routes" ? "routes" : cap.level === "quiet" ? "unheard" : "event", level: cap.level }, th);
+        ctx.beginPath(); ctx.moveTo(tx0, cy - 5); ctx.lineTo(tx0 + 12, cy - 5); ctx.lineTo(tx0 + 6, cy + 5); ctx.closePath(); ctx.fill();
+        ctx.font = "600 14px system-ui, sans-serif"; ctx.fillStyle = th.text;
+        const lead = `${cap.label}: `, x = tx0 + 20;
+        ctx.fillText(lead, x, cy);
+        const at = x + ctx.measureText(lead).width;
+        ctx.font = "14px system-ui, sans-serif";
+        let s = cap.text;
+        if (ctx.measureText(s).width > tx1 - at) {
+          while (s && ctx.measureText(s + "…").width > tx1 - at) s = s.slice(0, -1);
+          s = s.trimEnd() + "…";
+        }
+        ctx.fillText(s, at, cy);
+      }
       ctx.fillStyle = th.codebg; ctx.fillRect(tx0, ty, tx1 - tx0, th2);
       // The events open in the window: one shade per stretch of time and severity, however many overlap there
       // (critical over warning over info: blue, as a brief dip on the charts), and a mark on top of one too short to
       // see as a band (seconds, on a strip of hours).
+      const pinned = new Set(this.marks.map(m => m.id));
       const SHADE = { info: ["36,99,235", th.accent], warning: ["199,119,0", th.warn], critical: ["200,38,43", th.crit] };
       for (const sev of ["info", "warning", "critical"]) {
         const merged = [];
         for (const e of this.events.filter(e => (SHADE[e.severity] ? e.severity : "warning") === sev).sort((a, b) => a.start - b.start)) {
-          const s = Math.max(e.start, this.D.start), en = Math.min(e.end || this.D.end, this.D.end);
-          if (en < this.D.start || s > this.D.end) continue;
+          const s = Math.max(e.start, v0), en = Math.min(e.end || this.D.end, v1);
+          if (en < v0 || s > v1) continue;
           const last = merged[merged.length - 1];
-          if (last && s <= last[1]) last[1] = Math.max(last[1], en); else merged.push([s, en]);
+          const bare = !pinned.has(e.id);   // (it has no pin: there are only so many)
+          if (last && s <= last[1]) { last[1] = Math.max(last[1], en); last[2] = last[2] || bare; } else merged.push([s, en, bare]);
         }
-        for (const [s, en] of merged) {
+        for (const [s, en, bare] of merged) {
           const x = X(s), w = Math.max(2, X(en) - x), short = w < 6;
           ctx.fillStyle = `rgba(${SHADE[sev][0]},${short ? .6 : .18})`;
           ctx.fillRect(x, ty, w, th2);
-          if (short && !this.ev) {   // (on an event's page every event has a pin: see below)
+          if (short && !this.ev && bare) {   // (the others have a pin: see below)
             ctx.fillStyle = SHADE[sev][1];
             ctx.beginPath(); ctx.moveTo(x + w / 2 - 6, ty - 8); ctx.lineTo(x + w / 2 + 6, ty - 8); ctx.lineTo(x + w / 2, ty + 2); ctx.closePath(); ctx.fill();
           }
         }
       }
       // An event's page: a pin where the event began and one at each thing that went on around it (its "around
-      // this event"), coloured by what it is, one row up where two would sit on each other; a stretch (route
-      // changes, a gap in what was heard) gets a faint band as well.
+      // this event"). The dashboard: one at each event and at each burst of route changes. Coloured by what it is,
+      // one row up where two would sit on each other; a stretch (route changes, a gap in what was heard) gets a faint
+      // band as well.
       const rows = [-1e9, -1e9, -1e9];
       const pins = this.ev ? [{ t: this.ev.start, end: null, kind: "event", level: this.ev.severity }, ...this.marks] : this.marks;
       for (const m of pins.slice().sort((a, b) => a.t - b.t)) {
-        if (m.t > this.D.end || (markSpan(m) ? m.end : m.t) < this.D.start) continue;
-        const col = markColor(m, th), x = X(Math.max(m.t, this.D.start));
+        if (m.t > v1 || (markSpan(m) ? m.end : m.t) < v0) continue;
+        const col = markColor(m, th), x = X(Math.max(m.t, v0));
         if (markSpan(m) && m.kind !== "event") {   // (an event's stretch is shaded above already)
-          const w = X(Math.min(m.end, this.D.end)) - x;
+          const w = X(Math.min(m.end, v1)) - x;
           if (w >= 3) { ctx.globalAlpha = .14; ctx.fillStyle = col; ctx.fillRect(x, ty, w, th2); ctx.globalAlpha = 1; }
         }
         let row = rows.findIndex(v => x - v >= 13);
@@ -646,14 +728,16 @@
         ctx.beginPath(); ctx.moveTo(x - 6, py); ctx.lineTo(x + 6, py); ctx.lineTo(x, py + 10); ctx.closePath(); ctx.fill();
         ctx.strokeStyle = th.bg; ctx.lineWidth = 1; ctx.stroke();   // (a hairline, so pins that touch stay apart)
       }
-      if (this.gifRange && !opts.footer) {
-        // selected GIF / playback range
-        const [a, b] = this.gifRange;
-        const xa = X(Math.max(a, this.D.start)), xb = X(Math.min(b, this.D.end));
+      const sel = this.picked || this.gifRange;   // the stretch being dragged over, or the export / playback range
+      if (sel && !opts.footer && sel[1] >= v0 && sel[0] <= v1 && (this.picked || sel[0] > v0 + 1 || sel[1] < v1 - 1)) {
+        const [a, b] = sel;
+        const xa = X(Math.max(a, v0)), xb = X(Math.min(b, v1));
         ctx.fillStyle = "rgba(36,99,235,.16)"; ctx.fillRect(xa, ty, Math.max(2, xb - xa), th2);
         ctx.strokeStyle = th.accent; ctx.lineWidth = 2;
         for (const x of [xa, xb]) { ctx.beginPath(); ctx.moveTo(x, ty - 6); ctx.lineTo(x, ty + th2 + 6); ctx.stroke(); }
       }
+      ctx.save();   // (zoomed in, the lines go on past both ends of the strip)
+      ctx.beginPath(); ctx.rect(tx0 - 1, ty - 6, tx1 - tx0 + 2, th2 + 12); ctx.clip();
       if (this.baseMode === "best" || this.baseT > this.D.start) {
         ctx.strokeStyle = th.ok; ctx.setLineDash([3, 3]); ctx.lineWidth = 1;
         ctx.beginPath(); ctx.moveTo(X(this.baseT), ty); ctx.lineTo(X(this.baseT), ty + th2); ctx.stroke(); ctx.setLineDash([]);
@@ -669,8 +753,10 @@
         });
         ctx.stroke();
       }
+      ctx.restore();
       let lastLabel = -Infinity;   // (a cut's label only where it fits: many short cuts would pile up)
       for (const c of (this.D.stitch || {}).cuts || []) {   // events replayed together: where quiet time was cut out
+        if (c.at < v0 || c.at > v1) continue;
         const x = X(c.at), s = `✂ ${durText(c.skipped)}`;
         ctx.fillStyle = th.bg; ctx.fillRect(x - 2, ty, 4, th2);
         ctx.strokeStyle = th.muted; ctx.lineWidth = 1; ctx.setLineDash([2, 2]);
@@ -682,12 +768,18 @@
         ctx.fillStyle = th.muted; ctx.fillText(s, lx, ty + 8);
         lastLabel = lx + w;
       }
-      ctx.strokeStyle = th.text; ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.moveTo(X(this.t), ty - 4); ctx.lineTo(X(this.t), ty + th2 + 4); ctx.stroke();
+      if (this.t >= v0 - 1 && this.t <= v1 + 1) {
+        ctx.strokeStyle = th.text; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(X(this.t), ty - 4); ctx.lineTo(X(this.t), ty + th2 + 4); ctx.stroke();
+      }
       ctx.fillStyle = th.muted; ctx.font = "11px system-ui, sans-serif";
-      const rs = this.real(this.D.end) - this.real(this.D.start);
-      ctx.fillText(fmtAxis(this.real(this.D.start), rs), tx0, ty + th2 + 14);
-      const et = fmtAxis(this.real(this.D.end), rs); ctx.fillText(et, tx1 - ctx.measureText(et).width, ty + th2 + 14);
+      const rs = this.real(v1) - this.real(v0);
+      ctx.fillText(fmtAxis(this.real(v0), rs), tx0, ty + th2 + 14);
+      const et = fmtAxis(this.real(v1), rs); ctx.fillText(et, tx1 - ctx.measureText(et).width, ty + th2 + 14);
+      if (this.view && !opts.footer) {
+        const s = `zoomed in to ${durText(rs)}`;
+        ctx.fillText(s, (W - ctx.measureText(s).width) / 2, ty + th2 + 14);
+      }
       if (opts.footer) { const w = ctx.measureText(opts.footer).width; ctx.fillText(opts.footer, (W - w) / 2, ty + th2 + 14); }
       this.timeline = { ty, th2, tx0, tx1 };
       ctx.restore();
@@ -707,22 +799,31 @@
     }
   }
 
+  const version = ((document.currentScript && document.currentScript.src) || "").split("?")[1] || "";   // ("v=1.7.19")
+
+  const scripts = new Map();   // (each is loaded once, however many ask for it, and again if that failed)
   function loadScript(src) {
-    return new Promise((res, rej) => {
-      if (document.querySelector(`script[src="${src}"]`)) return res();
-      const s = document.createElement("script"); s.src = src; s.onload = res; s.onerror = rej;
-      document.head.appendChild(s);
-    });
+    if (!scripts.has(src)) {
+      scripts.set(src, new Promise((res, rej) => {
+        const s = document.createElement("script"); s.src = src; s.onload = () => res();
+        s.onerror = () => { scripts.delete(src); s.remove(); rej(new Error(`${src.split("/").pop().split("?")[0]} didn't load`)); };
+        document.head.appendChild(s);
+      }));
+    }
+    return scripts.get(src);
   }
 
   // Wires a replay panel. `root` contains elements marked data-rp="...":
   // canvas, wrap, slider, tip, status, depth, top, base, play, jump-start, jump-drop, jump-end,
-  // frames, delay, gif, gifstatus. Returns a controller with load(url).
+  // ways, unfold, frames, delay, captions, gif, mp4, gifstatus. Returns a controller with load(url).
   window.initTree = function (root, opts = {}) {
     const q = n => root.querySelector(`[data-rp="${n}"]`);
     const canvas = q("canvas"), wrap = q("wrap"), slider = q("slider"), tip = q("tip"), status = q("status");
     let rp = null, data = null, timer = null, frames = null, fi = 0, following = !!opts.followNow;
     let rangeCustom = false;
+    // what the person did to the tree (Replay.build), kept while the page is open: the dashboard's loads again every
+    // minute, and Depth and the rest build it anew
+    const look = { closed: new Set(), opened: new Set(), hidden: new Set() };
     // (the inputs show real times; events replayed together run on a stitched clock, see realT)
     const toInput = ts => { const r = realT(data, ts); return new Date(r * 1000 - new Date(r * 1000).getTimezoneOffset() * 60000).toISOString().slice(0, 19); };
     const fromInput = v => (v ? stitchedT(data, new Date(v).getTime() / 1000) : NaN);
@@ -745,6 +846,19 @@
       render();
     };
     const setRangeInputs = (a, b) => { q("gif-from").value = toInput(a); q("gif-to").value = toInput(b); };
+    // Zoom the timeline and the slider in on a stretch, which is the export / playback range then too; null: all of it
+    const zoom = v => {
+      if (!rp) return;
+      rp.view = v && (v[0] > data.start + 1 || v[1] < data.end - 1) ? v : null;
+      rangeCustom = !!rp.view;
+      setRangeInputs(rp.from, rp.to);
+      if (rp.view) {   // (the inputs hold whole seconds: the timeline goes by what they say)
+        const r = range();
+        if (r[1] > r[0]) rp.view = r;
+      }
+      syncRange();
+      setT(rp.t);
+    };
 
     // Size: draw on a wider logical canvas and show it scaled down by k, so the whole tree fits
     const sizeSel = q("size");
@@ -795,29 +909,73 @@
         note.replaceChildren(...here.slice(0, 4).map(a => {
           const row = document.createElement("div"), pin = document.createElement("span");
           pin.className = `rp-pin rp-pin-${a.level}`; pin.textContent = "▼";
-          row.append(pin, `${a.label}: ${a.text}`); row.title = `${rp.when(a.t)}  ${a.text}`;
+          row.append(pin, `${a.label}: `); row.title = `${rp.when(a.t)}  ${a.text}`;
+          if (a.id == null) row.append(a.text);
+          else { const l = document.createElement("a"); l.href = `/events/${a.id}`; l.textContent = a.text; row.append(l); }
           return row;
         }));
         if (!here.length && !note.hidden) {
           const hint = document.createElement("div");
           hint.className = "muted";
           hint.textContent = rp.marks.length
-            ? "▼ on the strip under the tree: what else went on around this event. Point at one, click it, or drag the slider onto it."
+            ? `▼ on the strip under the tree: ${rp.ev ? "what else went on around this event" : "events, and times when many routes changed at once"}. Point at one, click it, or drag the slider onto it.`
             : "Shaded stretches and ▼ on the strip under the tree are events. Point at one, click it, or drag the slider onto it.";
           note.append(hint);
         }
       }
       const dt = ts => { const d = new Date(rp.real(ts) * 1000); return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
-      if (q("slider-start")) q("slider-start").textContent = dt(data.start);
-      if (q("slider-end")) q("slider-end").textContent = dt(data.end) + (opts.followNow ? " (now)" : "");
+      if (q("slider-start")) q("slider-start").textContent = dt(rp.from);
+      if (q("slider-end")) q("slider-end").textContent = dt(rp.to) + (opts.followNow && rp.to >= data.end - 1 ? " (now)" : "");
     };
-    const rebuild = () => { if (rp) { rp.build(parseInt(q("depth").value), parseInt(q("top").value), nbrsMode()); render(); } };
+    const build = r => r.build(parseInt(q("depth").value), parseInt(q("top").value), nbrsMode(), look);
+    // your ways in as tick boxes, when there are several to choose from, and the way back from folded branches
+    const waysBox = q("ways"), unfold = q("unfold"), WAYS = 12;
+    const syncWays = () => {
+      if (!waysBox) return;
+      waysBox.hidden = rp.ways.length < 2 && !look.closed.size && !look.opened.size;
+      if (unfold) unfold.hidden = !look.closed.size && !look.opened.size;
+      const list = q("ways-list"), had = [...list.querySelectorAll("input")].indexOf(document.activeElement);
+      list.hidden = rp.ways.length < 2;
+      // (one box for each of the biggest; one for all the others together when there are many)
+      const groups = rp.ways.length > WAYS ? [...rp.ways.slice(0, WAYS - 1).map(w => [w]), rp.ways.slice(WAYS - 1)] : rp.ways.map(w => [w]);
+      list.replaceChildren(...groups.map(ws => {
+        const l = document.createElement("label"), b = document.createElement("input"), w = ws[0];
+        b.type = "checkbox"; b.checked = ws.some(x => !x.hidden);
+        b.onchange = () => {
+          for (const x of ws) if (b.checked) look.hidden.delete(x.key); else look.hidden.add(x.key);
+          if (rp.ways.every(x => look.hidden.has(x.key))) for (const x of ws) look.hidden.delete(x.key);   // (one stays)
+          rebuild();
+        };
+        const name = ws.length > 1 ? `${ws.length} smaller ones` : w.asn == null ? "Exchanges"
+          : `AS${w.asn} ${(data.names[w.asn] || "").split(/[ ,]/)[0].slice(0, 18)}`.trim();
+        l.append(b, ` ${name}`); l.title = `At most ${w.max} RIS peers ${ws.length > 1 ? "each " : ""}in this window`;
+        return l;
+      }));
+      if (had >= 0 && list.querySelectorAll("input")[had]) list.querySelectorAll("input")[had].focus();
+    };
+    const rebuild = () => {
+      if (!rp) return;
+      build(rp);
+      if (!rp.nHidden) for (const w of rp.ways) look.hidden.delete(w.key);   // (all of them were left out: see build)
+      syncWays(); render();
+    };
+    if (unfold) unfold.onclick = () => { look.closed.clear(); look.opened.clear(); rebuild(); };
     const setT = t => {
-      t = Math.min(data.end, Math.max(data.start, t));
+      t = Math.min(rp.to, Math.max(rp.from, t));
       rp.seek(t);
-      slider.value = Math.round(1000 * (t - data.start) / (data.end - data.start));
+      slider.value = Math.round(1000 * (t - rp.from) / (rp.to - rp.from));
       following = !!opts.followNow && data.end - t < 1;
       render();
+    };
+    // ...to a moment that a button names, or a range typed in: zoomed out first when the zoom leaves it out
+    const goTo = t => { if (rp.view && (t < rp.from || t > rp.to)) rp.view = null; setT(t); };
+    const typed = () => {
+      rangeCustom = true;
+      if (rp && rp.view) {
+        const [a, b] = range();
+        if (a < rp.from - 1 || b > rp.to + 1) { rp.view = null; setT(rp.t); }
+      }
+      syncRange();
     };
     const stop = () => { if (timer) clearInterval(timer); timer = null; if (q("play")) q("play").textContent = "▶ Play"; };
 
@@ -826,48 +984,102 @@
       const r = await fetch(url);
       if (r.status === 401) { location.href = "/login"; return; }
       if (!r.ok) { status.textContent = "Could not load path history."; return; }
-      const prevT = rp && !following ? rp.t : null;
+      const prevT = rp && !following ? rp.t : null, view = keepPosition && rp ? rp.view : null;
+      // (whether From and To are still the zoom's ends, to a second: a range typed in since stays)
+      const along = view && range().every((t, i) => Math.abs(t - view[i]) < 1.5);
       data = await r.json();
       if (!data.peers.length) { status.textContent = "No stored updates cover this window."; rp = null; return; }
       rp = new Replay(data, q("base") ? q("base").value : (opts.base || "best"));
       status.textContent = `${data.peers.length} RIS peers · ${data.updates.length.toLocaleString()} updates in window`;
       rebuild();
-      if (!keepPosition || !rangeCustom) { setRangeInputs(data.start, data.end); rangeCustom = false; }
+      if (view) {   // (still zoomed in; on "now", the end moves along)
+        const end = following ? data.end : Math.min(view[1], data.end), start = Math.max(view[0], data.start);
+        if (end - start >= 5) { rp.view = [start, end]; if (along) setRangeInputs(start, end); }
+      }
+      if (!rp.view && (!keepPosition || !rangeCustom)) { setRangeInputs(data.start, data.end); rangeCustom = false; }
       syncRange();
       if (keepPosition && prevT !== null && prevT >= data.start) setT(prevT);
       else setT(opts.startAt ? opts.startAt(data) : data.end);
     }
 
-    q("gif-from").addEventListener("change", () => { rangeCustom = true; syncRange(); });
-    q("gif-to").addEventListener("change", () => { rangeCustom = true; syncRange(); });
+    q("gif-from").addEventListener("change", typed);
+    q("gif-to").addEventListener("change", typed);
     q("gif-from-slider").onclick = () => { if (rp) { q("gif-from").value = toInput(Math.floor(rp.t)); rangeCustom = true; syncRange(); } };
     q("gif-to-slider").onclick = () => { if (rp) { q("gif-to").value = toInput(Math.ceil(rp.t)); rangeCustom = true; syncRange(); } };
-    q("gif-reset").onclick = () => { if (rp) { setRangeInputs(data.start, data.end); rangeCustom = false; syncRange(); } };
+    q("gif-reset").onclick = () => zoom(null);
 
     slider.addEventListener("input", () => {
       if (!rp) return; stop();
-      rp.seek(data.start + (data.end - data.start) * slider.value / 1000);
-      following = !!opts.followNow && slider.value >= 1000;
+      rp.seek(rp.from + (rp.to - rp.from) * slider.value / 1000);
+      following = !!opts.followNow && slider.value >= 1000 && rp.to >= data.end - 1;
       render();
     });
     q("depth").onchange = rebuild; q("top").onchange = rebuild;
     if (q("base")) q("base").onchange = () => { if (rp) { rp.setBase(q("base").value); render(); } };
     window.addEventListener("resize", render);
+    // where the mouse is on the canvas; the time under it when it's over the strip (pins stand above it)
+    const spot = e => { const b = canvas.getBoundingClientRect(); return [(e.clientX - b.left) / k, (e.clientY - b.top) / k]; };
+    const onStrip = y => { const tl = rp.timeline; return !!tl && y >= tl.ty - (rp.marks.length ? 28 : 8) && y <= tl.ty + tl.th2 + 6; };
+    const perPx = () => (rp.to - rp.from) / (rp.timeline.tx1 - rp.timeline.tx0);
+    const timeAt = x => Math.min(rp.to, Math.max(rp.from, rp.from + (x - rp.timeline.tx0) * perPx()));
+    const nodeAt = (x, y) => (rp.hit || []).find(h => (h.x - x) ** 2 + (h.y - y) ** 2 <= (h.r + 3 / k) ** 2);
+    // Dragging across the strip picks a stretch and zooms in on it. (A finger scrolls the page instead: From and To
+    // below set the range there.) `from`: where the button went down on the strip, while it's down; `pulled`: whether
+    // that turned into a drag, which it still says when the browser reports the click at its end.
+    let from = null, pulled = false;
+    canvas.addEventListener("pointerdown", e => {
+      pulled = false;
+      const [x, y] = spot(e);
+      if (!rp || e.button !== 0 || e.pointerType === "touch" || !onStrip(y)) return;
+      from = x;
+      canvas.setPointerCapture(e.pointerId);
+    });
+    canvas.addEventListener("pointermove", e => {
+      if (from === null || !rp) return;
+      const [x] = spot(e);
+      if (!pulled) {
+        if (Math.abs(x - from) * k < 6) return;   // (a click with a slip of the hand)
+        pulled = true;
+        stop();
+      }
+      rp.picked = [from, x].map(timeAt).sort((a, b) => a - b);
+      render();
+    });
+    const letGo = zoomIn => {
+      const picked = from !== null && rp && rp.picked;
+      from = null;
+      if (!picked) return;
+      rp.picked = null;
+      tip.style.display = "none";   // ("let go to zoom in")
+      if (zoomIn && picked[1] - picked[0] >= 5) zoom(picked); else render();
+    };
+    canvas.addEventListener("pointerup", () => letGo(true));
+    canvas.addEventListener("pointercancel", () => letGo(false));
+    canvas.addEventListener("dblclick", e => { if (rp && rp.view && onStrip(spot(e)[1])) zoom(null); });
     canvas.addEventListener("click", e => {
-      if (!rp) return;
-      const b = canvas.getBoundingClientRect(), x = (e.clientX - b.left) / k, y = (e.clientY - b.top) / k, tl = rp.timeline;
-      if (tl && y >= tl.ty - (rp.marks.length ? 28 : 8) && y <= tl.ty + tl.th2 + 6) {   // (pins stand above the strip)
-        const per = (data.end - data.start) / (tl.tx1 - tl.tx0), t = data.start + (x - tl.tx0) * per;
+      if (!rp || pulled) return;
+      const [x, y] = spot(e);
+      if (onStrip(y)) {
+        const per = perPx(), t = timeAt(x);
         // a click on a pin or on an event's mark, or a few pixels off it, goes to that moment exactly
         const pin = [...rp.marks, ...rp.events.map(e => ({ t: e.start }))].filter(m => Math.abs(m.t - t) <= 5 * per)
           .sort((p, r) => Math.abs(p.t - t) - Math.abs(r.t - t))[0];
         stop(); setT(pin ? pin.t : t);
+        return;
       }
+      // a click on a branch folds it, or opens it again; one on "+12 more" shows them all
+      const n = (nodeAt(x, y) || {}).n;
+      if (!n || !(n.others || n.foldable)) return;
+      if (n.others) look.opened.add(n.parent);
+      else if (n.hides) look.closed.delete(n.key);
+      else { look.closed.add(n.key); look.opened.delete(n.key); }
+      tip.style.display = "none";
+      rebuild();
     });
     canvas.addEventListener("mousemove", e => {
       if (!rp) return;
-      const b = canvas.getBoundingClientRect(), x = (e.clientX - b.left) / k, y = (e.clientY - b.top) / k;
-      const h = (rp.hit || []).find(h => (h.x - x) ** 2 + (h.y - y) ** 2 <= (h.r + 3 / k) ** 2);
+      const [x, y] = spot(e), h = nodeAt(x, y);
+      canvas.style.cursor = onStrip(y) || from !== null ? "crosshair" : h && (h.n.others || h.n.foldable) ? "pointer" : "";
       // the tooltip stays inside the tree's panel (which clips it): to the left of the cursor near the right edge,
       // above it near the bottom
       const showTip = text => {
@@ -876,12 +1088,16 @@
         tip.style.left = Math.max(0, Math.min(x * k + 12, wrap.clientWidth - tw - 8)) + "px";
         tip.style.top = (y * k + 12 + tht > wrap.clientHeight ? Math.max(0, y * k - tht - 12) : y * k + 12) + "px";
       };
+      if (rp.picked) {
+        const [a, b] = rp.picked;
+        showTip(`${rp.when(a)}\n${rp.when(b)}\n${dur(b - a)}: let go to zoom in`);
+        return;
+      }
       const tl = rp.timeline;
       if (!h && tl && y >= tl.ty - (rp.marks.length ? 28 : 10) && y <= tl.ty + tl.th2 + 4 && x >= tl.tx0 - 6 && x <= tl.tx1 + 6) {
         // over the strip or a pin on it: what is there (a pin or a short event is a few pixels wide, so 5 px either
         // side count)
-        const per = (data.end - data.start) / (tl.tx1 - tl.tx0), t = data.start + (x - tl.tx0) * per;
-        const at = rp.at(t, 5 * per);
+        const at = rp.at(timeAt(x), 5 * perPx());
         if (at.length) {
           showTip(at.slice(0, 6).map(a => `${rp.when(a.t)}  ${a.label}: ${a.text}`).join("\n") + (at.length > 6 ? `\n+${at.length - 6} more` : ""));
           return;
@@ -895,6 +1111,8 @@
           + (fo.length > 14 ? `\n+${fo.length - 14} more` : ""));
         return;
       }
+      const act = h.n.others ? "\nClick to show them all" : h.n.hides ? `\nFolded: click to see the ${h.n.hides} behind it`
+        : h.n.foldable ? "\nClick to fold what's behind it" : "";
       const nm = h.n.others ? `${h.n.others} smaller branches`
         : h.n.xg === "all" ? "Exchanges: networks that peer with you"
         : h.n.xg ? `${h.n.xg}: peers carrying your routes (they pass them only to their own customers)`
@@ -932,8 +1150,8 @@
         : pin && !h.c && !h.b ? (peak ? `\nNot carrying you now (carried up to ${peak} peers earlier in this window)`
                                       : "\nCarried none of your paths in this window") : "";
       showTip(h.per
-        ? `${nm}${role}\n` + h.per.map((v, p) => `${data.prefixes[p]}: ${v ? v + " peers" : "MISSING on this branch"}`).join("\n")
-        : `${nm}${role}\nAt selected time: ${h.c} peers · ${ref}: ${h.b}${moved}${never}`);
+        ? `${nm}${role}\n` + h.per.map((v, p) => `${data.prefixes[p]}: ${v ? v + " peers" : "MISSING on this branch"}`).join("\n") + act
+        : `${nm}${role}\nAt selected time: ${h.c} peers · ${ref}: ${h.b}${moved}${never}${act}`);
     });
     canvas.addEventListener("mouseleave", () => tip.style.display = "none");
     if (q("play")) q("play").onclick = () => {
@@ -953,87 +1171,116 @@
       stop();
       const starts = rp.events.map(e => Math.max(data.start, e.start - 1)).sort((x, y) => x - y);
       const t = dir > 0 ? starts.find(s => s > rp.t + 1) : starts.filter(s => s < rp.t - 1).pop();
-      if (t !== undefined) setT(t);
+      if (t !== undefined) goTo(t);
     };
     if (q("prev-event")) q("prev-event").onclick = () => evJump(-1);
     if (q("next-event")) q("next-event").onclick = () => evJump(1);
-    if (q("jump-start")) q("jump-start").onclick = () => { if (rp) { stop(); setT(jumpStart()); } };
-    if (q("jump-end")) q("jump-end").onclick = () => { if (rp) { stop(); setT(jumpEnd()); } };
+    if (q("jump-start")) q("jump-start").onclick = () => { if (rp) { stop(); goTo(jumpStart()); } };
+    if (q("jump-end")) q("jump-end").onclick = () => { if (rp) { stop(); goTo(jumpEnd()); } };
     if (q("jump-drop")) q("jump-drop").onclick = () => {
       if (!rp) return; stop();
       const from = rp.ev ? rp.ev.start : data.start;
       const lo = rp.visSeries.reduce((m, v) => (v[0] >= from && v[1] < m[1] ? v : m), [from, Infinity]);
-      setT(lo[0]);
+      goTo(lo[0]);
     };
-    // A GIF of the replay from a to b (stitched time) in n frames, frame i of all shown for delayOf(i, all) ms;
-    // `gs` says how it's going. Resolves to the GIF's blob.
-    const buildGif = async (a, b, nFrames, delayOf, gs) => {
+    // ---- exports: the replay from a to b (stitched time) as a GIF or an MP4
+    // What frames go into: open(W, H) gives {add(canvas, ms), finish()}, finish the file's blob
+    const FORMATS = {
+      gif: { name: "GIF", open: async (W, H, gs) => {
+        await loadScript("/static/vendor/gif.js");
+        const gif = new GIF({ workers: 2, quality: 10, width: W, height: H, workerScript: "/static/vendor/gif.worker.js" });
+        return {
+          add: (canvas, ms) => gif.addFrame(canvas.getContext("2d"), { copy: true, delay: ms }),
+          finish: () => new Promise(res => {
+            gif.on("progress", p => gs.textContent = `Encoding GIF ${Math.round(p * 100)}%…`);
+            gif.on("finished", res);
+            gif.render();
+          }),
+        };
+      } },
+      mp4: { name: "MP4", open: async (W, H) => {
+        const why = await mp4Ready;
+        if (why) throw why;
+        return window.mp4.encoder(W, H);
+      } },
+    };
+    // Why this browser can't make an MP4 ("" when it can): known once mp4.js is there
+    const mp4Ready = loadScript("/static/mp4.js" + (version && "?" + version)).then(() => window.mp4.reason(), () => "mp4.js didn't load");
+    if (q("mp4")) mp4Ready.then(why => { q("mp4").classList.toggle("off", !!why); if (why) q("mp4").title = "No MP4: " + why; });
+
+    // In nFrames frames, frame i of all shown for delayOf(i, all) ms; `gs` says how it's going
+    const exportAs = async (kind, a, b, nFrames, delayOf, gs) => {
       gs.textContent = "Loading encoder…";
-      await loadScript("/static/vendor/gif.js");
-      // A sub-range gets its own replay: the GIF's tree layout, timeline and colors are scoped to it.
-      let g = rp;
-      if ((a > data.start + 1 || b < data.end - 1) && !data.stitch) {   // (events together: the replay already has it)
+      // A replay of its own, so the page's can be used meanwhile. A sub-range gets its data anew: the tree's layout,
+      // the timeline and the colors are scoped to it.
+      let d2 = data, base = rp.baseMode;
+      const part = a > data.start + 1 || b < data.end - 1;
+      if (part && !data.stitch) {   // (events together: the replay already has it)
         gs.textContent = "Loading range…";
         const many = data.prefixes || data.combined;
         const qs = new URLSearchParams(many ? { prefixes: many.join(","), start: a, end: b, combine: data.combined ? 1 : 0 }
                                             : { prefix: data.prefix, start: a, end: b });
         const r = await fetch((many ? "/api/replay/compare?" : "/api/replay?") + qs);
         if (!r.ok) throw "could not load the selected range";
-        const d2 = await r.json();
-        if (rp.ev) { d2.event = rp.ev; d2.events = [rp.ev]; }
-        g = new Replay(d2, rp.ev && a < rp.ev.start ? rp.baseMode : (q("base") ? q("base").value : "start"));
-        g.build(parseInt(q("depth").value), parseInt(q("top").value), nbrsMode());
+        d2 = await r.json();
+        if (rp.ev) { d2.event = rp.ev; d2.events = [rp.ev]; d2.marks = data.marks; }
+        base = rp.ev && a < rp.ev.start ? rp.baseMode : (q("base") ? q("base").value : "start");
       }
-      const keepRowH = rp.rowH;
-      g.rowH = 20;   // GIFs always use full spacing, whatever the on-screen Size setting
-      const W = 1200, { H } = g.size(W);
-      const off = document.createElement("canvas"); off.width = W; off.height = H;
+      const g = new Replay(d2, base);
+      build(g);
+      if (part && data.stitch) g.view = [a, b];
+      const label = rp.ev ? `event ${rp.ev.id}` : data.stitch ? `events ${rp.events.map(e => e.id).join(", ")}` : `${data.prefix}`;
+      const W = 1200, opts = { footer: `bgpcanary · ${label}`, captions: q("captions") ? q("captions").checked : true };
+      const { H } = g.size(W, opts), off = document.createElement("canvas");   // (always full spacing, whatever Size says)
+      off.width = W; off.height = H;
       const ctx = off.getContext("2d", { willReadFrequently: true });
-      const gif = new GIF({ workers: 2, quality: 10, width: W, height: H, workerScript: "/static/vendor/gif.worker.js" });
-      const keepT = rp.t, label = rp.ev ? `event ${rp.ev.id}`
-        : data.stitch ? `events ${rp.events.map(e => e.id).join(", ")}` : `${data.prefix}`;
-      g.frameTimes(nFrames, a, b).forEach((t, i, ts) => {
-        g.seek(t);
-        g.draw(ctx, W, { footer: `bgpcanary · ${label}` });
-        gif.addFrame(ctx, { copy: true, delay: delayOf(i, ts.length) });
-        if (i % 10 === 0) gs.textContent = `Rendering frames ${i}/${nFrames}…`;
-      });
-      rp.seek(data.start); rp.seek(keepT);
-      rp.rowH = keepRowH;
-      gif.on("progress", p => gs.textContent = `Encoding GIF ${Math.round(p * 100)}%…`);
-      return new Promise(res => { gif.on("finished", res); gif.render(); });
+      const ts = g.frameTimes(nFrames, a, b), ms = ts.map((_, i) => delayOf(i, ts.length));
+      const says = opts.captions ? captions(g.items(), ts, ms) : [];
+      const out = await FORMATS[kind].open(W, H, gs);
+      for (let i = 0; i < ts.length; i++) {
+        if (i % 10 === 0) gs.textContent = `Rendering frames ${i}/${ts.length}…`;
+        g.seek(ts[i]);
+        g.draw(ctx, W, { ...opts, caption: says[i] });
+        await out.add(off, ms[i]);
+      }
+      gs.textContent = `Encoding ${FORMATS[kind].name}…`;
+      return out.finish();
     };
-    const saveGif = (blob, a, what = "") => {
+    const saveFile = (blob, a, kind, what = "") => {
       const link = document.createElement("a");
       const d = new Date(realT(data, a) * 1000), stamp = `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}-${pad2(d.getHours())}${pad2(d.getMinutes())}`;
       link.href = URL.createObjectURL(blob);
-      link.download = rp.ev ? `bgpcanary-event-${rp.ev.id}${what}-${stamp}.gif` : data.stitch ? `bgpcanary-events-${stamp}.gif`
-        : data.prefixes || data.combined ? `bgpcanary-compare-${stamp}.gif` : `bgpcanary-paths-${stamp}.gif`;
+      link.download = (rp.ev ? `bgpcanary-event-${rp.ev.id}${what}-${stamp}` : data.stitch ? `bgpcanary-events-${stamp}`
+        : data.prefixes || data.combined ? `bgpcanary-compare-${stamp}` : `bgpcanary-paths-${stamp}`) + "." + kind;
       document.body.appendChild(link); link.click(); link.remove();
       setTimeout(() => URL.revokeObjectURL(link.href), 60000);
     };
-    if (q("gif")) q("gif").onclick = async () => {
-      if (!rp) return;
-      const btn = q("gif"), gs = q("gifstatus"); btn.disabled = true; stop();
+    const why = e => (e && e.message) || e;
+    let exporting = false;
+    const exportRange = async kind => {
+      if (!rp || exporting) return;
+      const btn = q(kind), gs = q("gifstatus");
+      exporting = true; btn.disabled = true; stop();
       try {
         const nFrames = parseInt(q("frames").value), delay = parseInt(q("delay").value);
         const [a, b] = range();
         if (!(b > a)) throw "the From time must be before the To time";
-        const blob = await buildGif(a, b, nFrames, (i, all) => (i === 0 || i === all - 1 ? 1500 : delay), gs);
-        saveGif(blob, a);
-        gs.textContent = `Saved ${(blob.size / 1048576).toFixed(1)} MB GIF`;
+        const blob = await exportAs(kind, a, b, nFrames, (i, all) => (i === 0 || i === all - 1 ? 1500 : delay), gs);
+        saveFile(blob, a, kind);
+        gs.textContent = `Saved the ${FORMATS[kind].name} (${(blob.size / 1048576).toFixed(1)} MB)`;
       } catch (e) {
-        gs.textContent = "GIF export failed: " + e;
-      } finally { btn.disabled = false; }
+        gs.textContent = `No ${FORMATS[kind].name}: ${why(e)}`;
+      } finally { exporting = false; btn.disabled = false; }
     };
-    // The event page's "Download evidence GIF": the tree from two minutes before the event (the steady state) to two
-    // minutes after it ends (or now), whatever the range set below the tree, in EVIDENCE_GIF_MS at most: a longer one
+    for (const kind of ["gif", "mp4"]) if (q(kind)) q(kind).onclick = () => exportRange(kind);
+    // The event page's "Download evidence GIF" (or MP4): the tree from two minutes before the event (the steady state)
+    // to two minutes after it ends (or now), whatever the range set below the tree, in EVIDENCE_MS at most: a longer one
     // only bores. The first and last frames hold a moment; frames linger where routes change (frameTimes).
-    const EVIDENCE_FRAMES = 32, EVIDENCE_GIF_MS = 5000, HOLD_FIRST = 800, HOLD_LAST = 1000;
+    const EVIDENCE_FRAMES = 32, EVIDENCE_MS = 5000, HOLD_FIRST = 800, HOLD_LAST = 1000;
     let loading = null;
-    const evidenceGif = async (btn, gs) => {
-      if (btn.disabled) return;
-      btn.disabled = true; stop();
+    const evidence = async (kind, btn, gs) => {
+      if (btn.disabled || exporting) return;
+      exporting = true; btn.disabled = true; stop();
       try {
         if (!rp && loading) { gs.textContent = "Waiting for the path tree to load…"; await loading; }
         if (!rp || !rp.ev) throw "the path tree has no stored routes for this event";
@@ -1041,23 +1288,28 @@
         const b = rp.ev.end ? Math.min(data.end, rp.ev.end + 120) : data.end;
         if (!(b > a)) throw "the event has no length to show";
         // (GIF delays are hundredths of a second: the frames in between share what the holds leave, at most 100 ms each)
-        const step = all => Math.min(100, Math.floor((EVIDENCE_GIF_MS - HOLD_FIRST - HOLD_LAST) / Math.max(1, all - 2) / 10) * 10);
-        const blob = await buildGif(a, b, EVIDENCE_FRAMES, (i, all) => (i === 0 ? HOLD_FIRST : i === all - 1 ? HOLD_LAST : step(all)), gs);
-        saveGif(blob, a, "-evidence");
+        const step = all => Math.min(100, Math.floor((EVIDENCE_MS - HOLD_FIRST - HOLD_LAST) / Math.max(1, all - 2) / 10) * 10);
+        const blob = await exportAs(kind, a, b, EVIDENCE_FRAMES, (i, all) => (i === 0 ? HOLD_FIRST : i === all - 1 ? HOLD_LAST : step(all)), gs);
+        saveFile(blob, a, kind, "-evidence");
         const secs = (HOLD_FIRST + HOLD_LAST + (EVIDENCE_FRAMES - 2) * step(EVIDENCE_FRAMES)) / 1000;
-        gs.textContent = `Saved the evidence GIF (${(blob.size / 1048576).toFixed(1)} MB, ${secs.toFixed(1)} s)`;
+        gs.textContent = `Saved the evidence ${FORMATS[kind].name} (${(blob.size / 1048576).toFixed(1)} MB, ${secs.toFixed(1)} s)`;
       } catch (e) {
-        gs.textContent = "GIF export failed: " + e;
-      } finally { btn.disabled = false; }
+        gs.textContent = `No ${FORMATS[kind].name}: ${why(e)}`;
+      } finally { exporting = false; btn.disabled = false; }
     };
-    return { load: (url, keep) => (loading = load(url, keep)), isFollowing: () => following && !timer, evidenceGif };
+    return { load: (url, keep) => (loading = load(url, keep)), isFollowing: () => following && !timer, evidence, mp4: mp4Ready,
+             get replay() { return rp; } };   // (for the tests)
   };
+  window.initTree.Replay = Replay;          // (for the tests)
+  window.initTree.captions = captions;
 
-  // Event page convenience wrapper (the page's "Download evidence GIF" button reaches it as window.eventTree)
+  // Event page convenience wrapper (the page's "Download evidence GIF" button reaches it as window.eventTree; the one
+  // for an MP4 shows when this browser can make one)
   window.initReplay = function (eventId) {
-    const root = document.getElementById("replay");
+    const root = document.getElementById("replay"), mp4 = document.querySelector('[data-dl="mp4"]');
     const ctl = initTree(root, { base: "best", startAt: d => Math.max(d.start, d.event.start - 1) });
     ctl.load(`/api/events/${eventId}/replay`);
+    if (mp4) ctl.mp4.then(why => { mp4.hidden = !!why; });
     window.eventTree = ctl;
   };
 

@@ -53,7 +53,7 @@ Settings › Monitored network shows which exchanges PeeringDB lists for you, wi
 
 ## Alerts (Settings › Alert channels)
 
-- **Email:** any SMTP server: Microsoft 365, Google Workspace (app password), or an internal relay on port 25. Use *Send test email* to check.
+- **Email:** any SMTP server: Microsoft 365, Google Workspace (app password), or an internal relay on port 25. Use *Send test email* to check: when it fails, it says what to change ([Troubleshooting](TROUBLESHOOTING.md#alerts-dont-arrive)). If your own mail server has a self-signed certificate, tick *Don't verify the server's certificate* (`tls_verify = false` under `[alerts.email]` in the config file). The connection is still encrypted, but nothing checks who is at the other end, so don't use it for a server on the internet.
 - **Webhooks:** Slack incoming webhooks, Microsoft Teams (a channel's "Send webhook alerts to a channel" workflow), or generic JSON for PagerDuty-style receivers or your own scripts. Settings › Alerts has step-by-step instructions for getting each URL.
 - **What to alert on:** every alert type, each with its own **Notify** choice (All / Warning and up / Critical only / Off) and its own thresholds. Events are always recorded on the Events page; this only controls notifications.
 - **Site URL for alert links:** set it so alerts link back to the event page.

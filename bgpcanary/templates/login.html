@@ -15,6 +15,9 @@
     <input id="u" name="username" autocomplete="username" required autofocus>
     <label for="p">Password</label>
     <input id="p" name="password" type="password" autocomplete="current-password" required>
+    <input type="hidden" name="keep" value="0">
+    <label class="keep"><input type="checkbox" name="keep" value="1" {{ 'checked' if keep }}> Keep me signed in
+      <span class="muted">Untick it on a computer you share: you're signed out when the browser closes, or after 12 hours without use.</span></label>
     <p><button class="primary" type="submit">Sign in</button></p>
   </form>
 </div>

@@ -271,7 +271,7 @@ document.addEventListener("DOMContentLoaded", () => {
     };
   });
   loadTree();
-  setInterval(() => loadTree(true), 60000);
+  whileVisible(() => loadTree(true), 60000);
 
   // Visibility, chains and churn charts for the selection
   const rg = document.querySelector(".range");
@@ -292,7 +292,7 @@ document.addEventListener("DOMContentLoaded", () => {
     };
   });
   draw(cur);
-  setInterval(() => draw(cur), 60000);
+  whileVisible(() => draw(cur), 60000);
 });
 </script>
 {% endblock %}

@@ -6,6 +6,34 @@ anything, and major releases may need you to read the notes before upgrading.
 
 ## [Unreleased]
 
+## [1.7.19] - 2026-12-27
+
+Except for the email changes, the ideas in this release come from [Kintoyyy's fork of bgpcanary](https://github.com/Kintoyyy/bgpcanary), which had them first. The code here is bgpcanary's own. Thank you for the inspiration!
+
+### Added
+- **Possible causes on event pages.** A new panel says in plain words what the evidence points to: your session with an upstream, a link further out, RIPE's data rather than your network, and so on. Each cause comes with the facts behind it and what to check next.
+  - *Likely* means that little else fits. Otherwise a cause is *possible*, and there can be several. What was looked at and doesn't fit is listed too.
+  - Fixed rules work the causes out from what bgpcanary saw, and they can be wrong: your router's log knows more. No network is named only because of where it stands on a path.
+  - It covers outages and brief dips, upstreams that went down, went missing or shifted, transits lost behind an upstream, exchange peers lost, peer leaks, hijacks and reachability loss.
+  - The PDF and the plain-text report have the causes too, without the *What to check* part: that's for you, not for your provider.
+- **The path tree exports as an MP4, too.** *Export MP4* is next to *Export GIF*, and event pages have *Download evidence MP4*. The video is sharper than the GIF and much smaller (0.5 MB instead of 2.7 MB for one event). Your browser makes it, so nothing is uploaded. Browsers only offer their video encoder to pages on HTTPS; where there is none, the button says why, and the GIF works as before.
+- **Captions on exported frames** say what's going on at that moment: an event, many routes changing at once, lost pings. Untick *Captions* to leave them out.
+- **Zoom in on the tree's timeline.** Drag across it to see only that stretch, and double-click it to zoom out. The export range goes along.
+- **Fold branches of the tree.** Click a network to fold what's behind it, and click it again to open it. A click on *+12 more* shows the whole list, and *Reset branches* puts everything back.
+- **Choose which ways in the tree shows.** Tick boxes for your upstreams and exchanges leave out the ones you don't want to see or export.
+- **Pins on the dashboard's timeline.** The tree there marks the events in its window and the times when many routes changed at once, as the one on event pages does. Click a pin to go to that moment; the line under the slider links to the event.
+- **Events as a CSV file.** *Download CSV* on the Events page saves every event the page's filters match, for a spreadsheet.
+- **Keep me signed in,** a tick box on the sign-in page. It's ticked, which is how signing in has always worked. Without it you're signed out when the browser closes, or after 12 hours without use, so untick it on a computer you share.
+- **Email: *Don't verify the server's certificate*,** under Settings › Alert channels › Email, for your own mail server with a self-signed certificate. The connection is still encrypted, but nothing checks who is at the other end, so don't use it for a server on the internet. In the config file it's `tls_verify = false` under `[alerts.email]`.
+
+### Changed
+- **An email that can't be sent says what to change.** The test button and the alert log showed Python's own error, such as `Connection unexpectedly closed: timed out` for port 465 with STARTTLS. Now they say which step failed, what the mail server answered and what to try. When the server refuses only some of the recipients, the log says which. See [Troubleshooting](docs/TROUBLESHOOTING.md#alerts-dont-arrive).
+- **Event pages, trees and reports are faster with a long history.** To find who had which route at a given moment, bgpcanary read everything stored for the prefix, which took over a second with 300,000 updates. It takes a few milliseconds now. The tree's data also travels compressed, at about a quarter of its size.
+- **A dashboard in a background tab no longer reloads** its tree and charts every minute. It catches up as soon as you look at it.
+
+### Fixed
+- **Everyone was signed out 7 days after signing in,** however much they used the site. It was meant to be 7 days without use, and now it is. You still sign in again every 30 days.
+
 ## [1.7.18] - 2026-12-20
 
 ### Fixed
@@ -619,7 +647,8 @@ First public release.
 - Admin and viewer roles; all settings in the web UI.
 - Installer for Rocky / AlmaLinux / RHEL 9 and 10, `bgpcanary-update` with backups and rollback, `bgpcanary-uninstall`, and an in-app update notice.
 
-[Unreleased]: https://github.com/gregsowell/bgpcanary/compare/v1.7.18...HEAD
+[Unreleased]: https://github.com/gregsowell/bgpcanary/compare/v1.7.19...HEAD
+[1.7.19]: https://github.com/gregsowell/bgpcanary/compare/v1.7.18...v1.7.19
 [1.7.18]: https://github.com/gregsowell/bgpcanary/compare/v1.7.17...v1.7.18
 [1.7.17]: https://github.com/gregsowell/bgpcanary/compare/v1.7.16...v1.7.17
 [1.7.16]: https://github.com/gregsowell/bgpcanary/compare/v1.7.15...v1.7.16

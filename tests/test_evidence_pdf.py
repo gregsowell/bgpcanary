@@ -1,6 +1,6 @@
 """The event page's "Download all evidence (PDF)": everything the page shows, in one PDF to send to a provider
 (bgpcanary/evidence_pdf.py), read back with tests/pdfcheck.py. The "Download evidence GIF" next to it is built in the
-browser (static/replay.js evidenceGif): only its button is checked here.
+browser (static/replay.js evidence): only its button is checked here.
 
 The scene, 20 days back: 40 RIS peers reach 192.0.2.0/24 (AS64500), 30 through AS64496 and 10 through AS64497. For
 half an hour 36 of them lose it (an outage, checked against Route Views and RIPE Atlas, which lost it too), then it
@@ -131,7 +131,7 @@ def test_the_pdf_holds_what_the_page_shows(scene, admin_client):
     assert "3356:100" not in t   # (a path's communities and timers are on the page and in the text report)
     assert [title for title, _p, _k in pdfcheck.outline(r.content)] == [
         "192.0.2.0/24 outage: visibility fell to 4/40 RIS peers", "Checked against independent sources",
-        "Around this event", "Path tree", "Timeline (UTC)", "BGP: who carried 192.0.2.0/24", "Route Views", "RIPE Atlas",
+        "Around this event", "Possible causes", "Path tree", "Timeline (UTC)", "BGP: who carried 192.0.2.0/24", "Route Views", "RIPE Atlas",
         "Visibility around the event", "Appendix: raw BGP updates for 192.0.2.0/24"]
     assert images(r.content) == 6   # the tree three times, the three charts
     # the appendix: every update of the stretch, one line each

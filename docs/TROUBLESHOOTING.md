@@ -55,6 +55,7 @@ can be changed in the web UI instead (Settings), which avoids editing this file 
 - **Forgot the admin password, or locked out:** `sudo bgpcanary-admin useradd admin` asks for a new password and sets it. (Add `--must-change` to force another change at the next login.) Editing `/etc/bgpcanary/initial-admin-password` does *not* change the password; that file is only a record of the one the installer generated.
 - **The "choose a new password" page keeps coming back (1.0.0 and 1.1.0 only):** a bug on fresh installs where the ASN isn't set up yet. Update to 1.1.1 or later (`sudo bgpcanary-update`), or set the password from the command line as above.
 - **"Too many attempts":** logins are throttled after repeated failures. Wait a few minutes.
+- **Signed out whenever the browser closes:** tick *Keep me signed in* on the sign-in page. You then stay signed in until you've been away for a week, and for 30 days at most.
 
 ## "Too many failed attempts" when signing in
 
@@ -256,17 +257,30 @@ send it, otherwise UDP to ports 33434 and up. The routers' "time exceeded" answe
 - Check that the alert type is switched on under **What to alert on**.
 - Check the event page: its **Alerts sent** box shows whether and where each alert went.
 
-**Email problems:**
-- *Microsoft 365:* the mailbox needs Authenticated SMTP enabled.
-- *Gmail / Google Workspace:* use an app password.
-- *Your own relay:* it must allow this server's IP.
-- *Delivery:* the receiving side may reject mail from a server without reverse DNS, SPF or DKIM.
+**Email problems.** The test says which step failed and what to change. The usual ones:
+
+| It says | What to do |
+|---|---|
+| it sent no greeting within 30 seconds | The port and the security don't match: port 465 needs **SSL/TLS**, port 587 **STARTTLS**, and an internal relay on port 25 usually **None**. If they do match, the mail server, or a firewall in front of it, is holding back connections from this server's IP address. (Before 1.7.19 this read *Connection unexpectedly closed: timed out*.) |
+| its certificate couldn't be verified | Use the name that's on the certificate as the SMTP server. If it's your own server with a self-signed certificate, tick **Don't verify the server's certificate**. |
+| didn't answer, or refused the connection | The port is wrong, or a firewall is in the way. Many providers block outgoing port 25. |
+| refused the username or password | *Microsoft 365:* the mailbox needs Authenticated SMTP enabled. *Gmail / Google Workspace:* use an app password. |
+| refused the recipients (*Relaying denied*) | Allow this server's IP address on your relay. |
+
+If the test was sent but doesn't arrive, look in the spam folder: the receiving side may reject or hide mail from a
+server without reverse DNS, SPF or DKIM.
 
 ## RIPE Atlas
 
 - **Test connection** on Settings › RIPE Atlas checks the key, each permission, your credits and a real ping.
 - "Not enough credit" means your balance is 0 or your daily cap is too low. The settings page shows how many credits your choices need.
 - New periodic measurements take up to one interval (e.g. 30 min) to produce their first results.
+
+## Export MP4 is greyed out
+
+Point at the button: it says why. Browsers only offer their video encoder to pages on HTTPS (or `localhost`), so it's
+missing when you open bgpcanary over plain HTTP, as with a container that has no reverse proxy in front of it. Some
+browsers have no encoder for H.264 at all; a current Chrome, Edge or Safari has one. The GIF export works everywhere.
 
 ## The database is getting big
 

@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import smtplib
+import socket
 import ssl
 import time
 from email.message import EmailMessage
@@ -175,6 +176,124 @@ def _html(subject, fields, link, state, sev, images, known=""):
             f'<table style="border-collapse:collapse;font-size:14px">{rows}</table>{imgs}{btn}</div>')
 
 
+class MailError(Exception):
+    """Why an email wasn't sent, in words that say what to change (mail_problem)."""
+
+
+class _Smtp(smtplib.SMTP):
+    """smtplib's client, noting in `reached` how far it got with the mail server: "connect", "tls" (SSL/TLS only),
+    "greeting", "starttls", "login", "send". What to change depends on that more than on the error itself.
+    (_get_socket is how smtplib opens its connection, and what its own SMTP_SSL adds TLS in.)"""
+
+    refused = None   # the server's answer to a login it didn't accept
+
+    def __init__(self, reached, *a, **kw):
+        self.reached = reached
+        super().__init__(*a, **kw)
+
+    def _get_socket(self, *a):
+        sock = super()._get_socket(*a)
+        self.reached.append("tls" if isinstance(self, smtplib.SMTP_SSL) else "greeting")
+        return sock
+
+    def auth(self, *a, **kw):
+        try:
+            return super().auth(*a, **kw)
+        except smtplib.SMTPAuthenticationError as ex:
+            self.refused = ex
+            raise
+
+
+class _SmtpTls(smtplib.SMTP_SSL, _Smtp):
+    def __init__(self, reached, *a, **kw):
+        self.reached = reached
+        smtplib.SMTP_SSL.__init__(self, *a, **kw)
+
+    def _get_socket(self, *a):
+        sock = super()._get_socket(*a)
+        self.reached.append("greeting")
+        return sock
+
+
+MAIL_TIMEOUT = 30   # seconds a mail server gets for each answer
+
+
+def _reply(ex):
+    """A mail server's own words: "550 5.7.1 Relaying denied"."""
+    if isinstance(ex, smtplib.SMTPResponseException):
+        said = ex.smtp_error.decode("utf-8", "replace") if isinstance(ex.smtp_error, bytes) else str(ex.smtp_error)
+        text = f"{ex.smtp_code} {said}"
+    else:
+        text = str(ex) or type(ex).__name__
+    text = " ".join(text.split())
+    return text if len(text) <= 300 else text[:300] + "…"
+
+
+def _timed_out(ex):
+    """Whether waiting too long is behind an error (smtplib wraps it: "Connection unexpectedly closed: timed out")."""
+    while ex is not None:
+        if isinstance(ex, TimeoutError):
+            return True
+        ex = ex.__cause__ or ex.__context__
+    return False
+
+
+def mail_problem(e, at, ex):
+    """What went wrong with an email and what to change, for the test button's message and the alert log. `e`: the
+    email settings; `at`: how far it got (_Smtp); `ex`: the error."""
+    where = f"{e.smtp_host} port {e.smtp_port}"
+    if isinstance(ex, ssl.SSLCertVerificationError):
+        why = ex.verify_message or _reply(ex)
+        return (f"{where}: its certificate couldn't be verified ({why}). Use the name that's on the certificate as the SMTP "
+                "server. If it's your own server with a self-signed certificate, tick \"Don't verify the server's "
+                "certificate\".")
+    if at == "connect":
+        if isinstance(ex, socket.gaierror):
+            return (f"The name {e.smtp_host} couldn't be looked up. Check its spelling and this server's DNS settings, or "
+                    "use the mail server's IP address.")
+        if _timed_out(ex):
+            return (f"{where} didn't answer within {MAIL_TIMEOUT} seconds. Check the port, and that no firewall is in the "
+                    "way (many providers block outgoing port 25).")
+        if isinstance(ex, ConnectionRefusedError):
+            return f"{where} refused the connection: no mail server is listening on that port, or a firewall turned it away."
+        return f"Couldn't connect to {where}: {_reply(ex)}."
+    if at == "tls":
+        return (f"The encrypted connection to {where} couldn't be set up "
+                f"({'no answer in time' if _timed_out(ex) else _reply(ex)}). SSL/TLS is for a port that's encrypted from the "
+                "start, usually 465: for port 587 choose STARTTLS, and for a relay on port 25 None.")
+    if at == "greeting":
+        if isinstance(ex, smtplib.SMTPResponseException):
+            return f"{where} turned this server away: {_reply(ex)}."
+        what = (f"it sent no greeting within {MAIL_TIMEOUT} seconds" if _timed_out(ex)
+                else "it closed the connection without a greeting")
+        if e.smtp_port == 465 and not e.ssl:
+            return f"Connected to {where}, but {what}. Port 465 is encrypted from the start: choose SSL/TLS as the security."
+        held = ("mail server, or a firewall in front of it, is holding this connection back: check that this server's IP "
+                "address may send through it.")
+        return f"Connected to {where}, but {what}. " + (
+            f"The {held}" if e.ssl else f"If that port is encrypted from the start, choose SSL/TLS as the security. If not, the {held}")
+    if at == "starttls":
+        if isinstance(ex, smtplib.SMTPNotSupportedError):
+            return (f"{where} doesn't offer STARTTLS. Choose None if it's an internal relay without encryption, or SSL/TLS "
+                    "with port 465.")
+        return f"{where} offered STARTTLS, but the encryption couldn't be set up: {_reply(ex)}."
+    if at == "login":
+        if isinstance(ex, smtplib.SMTPAuthenticationError):
+            return f"{where} refused the username or password: {_reply(ex)}."
+        if isinstance(ex, smtplib.SMTPNotSupportedError):
+            return (f"{where} doesn't take a login" + ("" if e.ssl or e.starttls else " without encryption: choose STARTTLS or SSL/TLS")
+                    + ". If it's a relay that needs none, leave the username and password empty.")
+        return f"{where} ended the login: {_reply(ex)}."
+    if isinstance(ex, smtplib.SMTPRecipientsRefused):
+        said = "; ".join(f"{to}: {_reply(smtplib.SMTPResponseException(*r))}" for to, r in list(ex.recipients.items())[:3])
+        return f"{where} refused the recipients ({said}). If it's your own relay, allow this server's IP address on it."
+    if isinstance(ex, smtplib.SMTPSenderRefused):
+        return f"{where} refused the From address {e.sender}: {_reply(ex)}."
+    if isinstance(ex, smtplib.SMTPDataError):
+        return f"{where} refused the message: {_reply(ex)}."
+    return f"{where} ended the connection while the message was being sent: {_reply(ex)}."
+
+
 def _send_email(cfg, subject, text, html_body=None, images=()):
     e = cfg.email
     msg = EmailMessage()
@@ -188,18 +307,36 @@ def _send_email(cfg, subject, text, html_body=None, images=()):
         for cid, png, cap in images:
             part.add_related(png, maintype="image", subtype="png", cid=f"<{cid}>", filename=f"{cid}.png")
     ctx = ssl.create_default_context()
-    if e.ssl:
-        s = smtplib.SMTP_SSL(e.smtp_host, e.smtp_port, timeout=30, context=ctx)
-    else:
-        s = smtplib.SMTP(e.smtp_host, e.smtp_port, timeout=30)
-        if e.starttls:
-            s.starttls(context=ctx)
+    if not e.tls_verify:   # still encrypted, but with whoever answers
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+    reached, s = ["connect"], None
     try:
+        if e.ssl:
+            s = _SmtpTls(reached, e.smtp_host, e.smtp_port, timeout=MAIL_TIMEOUT, context=ctx)
+        else:
+            s = _Smtp(reached, e.smtp_host, e.smtp_port, timeout=MAIL_TIMEOUT)
+            if e.starttls:
+                reached.append("starttls")
+                s.starttls(context=ctx)
         if e.username:
+            reached.append("login")
             s.login(e.username, e.password)
-        s.send_message(msg)
+        reached.append("send")
+        refused = s.send_message(msg)
+        if refused:   # (it went to the others)
+            log.warning("the mail server refused %d of %d recipients: %s", len(refused), len(e.recipients),
+                        "; ".join(f"{to}: {_reply(smtplib.SMTPResponseException(*r))}" for to, r in refused.items()))
+    except (OSError, smtplib.SMTPException) as ex:
+        # (some servers hang up after refusing a login: smtplib then tries another kind of login, and all it reports is
+        # that the connection was gone)
+        why = s.refused if s is not None and reached[-1] == "login" and s.refused else ex
+        raise MailError(mail_problem(e, reached[-1], why)) from ex
     finally:
-        s.quit()
+        if s is not None:
+            try:
+                s.quit()
+            except (OSError, smtplib.SMTPException):   # (it has sent the email or failed already: that's what counts)
+                pass
 
 
 def _slack_payload(ev, phase, subject, fields, link, state):

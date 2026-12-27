@@ -120,6 +120,8 @@
         <option value="ssl" {{ 'selected' if email.security == 'ssl' }}>SSL/TLS (usually port 465)</option>
         <option value="none" {{ 'selected' if email.security == 'none' }}>None (internal relay, port 25)</option>
       </select></label>
+    <label class="span2" id="e-noverify" {{ 'hidden' if email.security == 'none' }}><input type="checkbox" name="no_verify" value="1" {{ 'checked' if not email.tls_verify }}> <span>Don't verify the server's certificate
+      <span class="muted" style="font-size:12px">For your own mail server with a self-signed certificate. The connection is still encrypted, but nothing checks who is at the other end, so don't use it for a server on the internet.</span></span></label>
     <label>Username<input name="username" value="{{ email.username }}" placeholder="leave empty if the server needs no login" autocomplete="off"></label>
     <label>Password
       <input type="password" name="password" placeholder="{{ 'saved, leave blank to keep it' if email.has_password else 'not set' }}" autocomplete="new-password">
@@ -208,7 +210,11 @@ function preset(k) {
   if (v[0]) document.getElementById("e-host").value = v[0];
   document.getElementById("e-port").value = v[1];
   document.getElementById("e-sec").value = v[2];
+  securityChanged();
   if (k === "relay") document.getElementById("e-host").focus();
 }
+// a certificate only comes into it with encryption
+function securityChanged() { document.getElementById("e-noverify").hidden = document.getElementById("e-sec").value === "none"; }
+document.getElementById("e-sec").addEventListener("change", securityChanged);
 </script>
 {% endblock %}

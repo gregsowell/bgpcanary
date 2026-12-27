@@ -1,0 +1,20 @@
+{# What the evidence points to (causes.py): fixed rules, so each cause comes with the facts it rests on, and what was
+   looked at and doesn't fit is said too. Not there for a kind of event that says itself what it's about. #}
+{% set cs = evd.causes %}
+{% if cs %}
+<div class="panel" id="causes">
+  <h2>Possible causes</h2>
+  {% for c in cs.list %}
+  <div class="cause">
+    <h3><span class="badge b-{{ 'warning' if c.level == 'likely' else 'info' }}">{{ c.level }}</span> {{ c.title }}</h3>
+    {% if c.facts %}<ul>{% for f in c.facts %}<li>{{ f }}</li>{% endfor %}</ul>{% endif %}
+    {% if c.check %}<div class="next"><strong>What to check</strong><ul>{% for x in c.check %}<li>{{ x }}</li>{% endfor %}</ul></div>{% endif %}
+  </div>
+  {% else %}
+  <p style="margin-top:0">Nothing on this page points to a cause.</p>
+  {% endfor %}
+  {% if cs.ruled_out %}<div class="cause"><h3><span class="badge b-ok">not it</span> Looked at, and it doesn't fit</h3>
+    <ul>{% for r in cs.ruled_out %}<li>{{ r }}</li>{% endfor %}</ul></div>{% endif %}
+  <p class="muted" style="margin:10px 0 0;font-size:13px">Worked out by fixed rules from what's on this page, seen from outside your network. They can be wrong: your router's log knows more. No network is named here for its place on a path alone.</p>
+</div>
+{% endif %}

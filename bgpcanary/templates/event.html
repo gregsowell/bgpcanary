@@ -3,16 +3,17 @@
 {% block content %}
 <h1><span class="badge b-{{ ev.severity }}">{{ ev.severity }}</span> {{ ev.title }}</h1>
 {# the evidence in two downloads, to send to a provider: everything below as one PDF (evidence_pdf.py), and the path
-   tree from just before the event to just after it as a GIF of 5 seconds at most (replay.js evidenceGif) #}
+   tree from just before the event to just after it as a GIF or an MP4 of 5 seconds at most (replay.js evidence) #}
 <div class="toolbar" id="downloads">
   <a class="btn primary" href="/events/{{ ev.id }}/evidence.pdf" data-dl="pdf" title="Everything on this page in one PDF, to send to a provider: the event, the path tree before it, at its peak and now, the timeline, who carried your prefix, the AS paths, Route Views, RIPE Atlas, the charts and the raw updates. All times UTC.">Download all evidence (PDF)</a>
-  {% if shown_prefix %}<button type="button" data-dl="gif" title="The path tree from two minutes before the event to two minutes after it ends (or now), in 5 seconds">Download evidence GIF</button>{% endif %}
+  {% if shown_prefix %}<button type="button" data-dl="gif" title="The path tree from two minutes before the event to two minutes after it ends (or now), in 5 seconds">Download evidence GIF</button>
+  <button type="button" data-dl="mp4" title="The same as a video: sharper and much smaller than the GIF" hidden>Download evidence MP4</button>{% endif %}
   <span class="muted" data-dl="status" aria-live="polite" style="font-size:13px"></span>
 </div>
 <script>
 document.addEventListener("DOMContentLoaded", () => {
   const box = document.getElementById("downloads"), st = box.querySelector('[data-dl="status"]');
-  const pdf = box.querySelector('[data-dl="pdf"]'), gif = box.querySelector('[data-dl="gif"]');
+  const pdf = box.querySelector('[data-dl="pdf"]');
   pdf.addEventListener("click", async e => {   // (the link itself downloads it too; this says what's going on)
     e.preventDefault();
     pdf.setAttribute("aria-disabled", "true");
@@ -31,7 +32,8 @@ document.addEventListener("DOMContentLoaded", () => {
       st.textContent = "Couldn't build the PDF: " + err;
     } finally { pdf.removeAttribute("aria-disabled"); }
   });
-  if (gif) gif.addEventListener("click", () => window.eventTree && window.eventTree.evidenceGif(gif, st));
+  for (const b of box.querySelectorAll('[data-dl="gif"], [data-dl="mp4"]'))
+    b.addEventListener("click", () => window.eventTree && window.eventTree.evidence(b.dataset.dl, b, st));
 });
 </script>
 {% if msg %}<div class="msg {{ 'err' if err }}">{{ msg }}</div>{% endif %}
@@ -95,6 +97,8 @@ document.addEventListener("DOMContentLoaded", () => {
   </div>
 </div>
 
+{% include "_causes.html" %}
+
 {% include "_around.html" %}
 
 {% if shown_prefix %}
@@ -111,7 +115,7 @@ document.addEventListener("DOMContentLoaded", () => {
     <span class="muted" data-rp="status"></span>
   </div>
   {% include "_tree_body.html" %}
-  <p class="muted" style="margin:4px 0 0;font-size:12px">The tree starts at your AS and follows each RIS peer's AS path outward. Line thickness is the number of peers using a branch at the selected time. Colors compare each branch with the healthiest moment before the event and the route changes leading into it (the dotted green line on the timeline, its time in the tree's header): orange means it lost more than half its peers, red dashed means it dropped out completely. Click the timeline strip or drag the slider to scrub through the event. Playback and GIF frames spend more time where updates are happening. The pins on the strip are what <a href="#around">Around this event</a> lists: blue where routes changed, red or orange for a ping round that stood out or another warning or critical event, grey for the rest. Point at one to read it, click it to go there, or drag the slider onto it: the line under the slider says what it is.</p>
+  <p class="muted" style="margin:4px 0 0;font-size:12px">The tree starts at your AS and follows each RIS peer's AS path outward. Line thickness is the number of peers using a branch at the selected time. Colors compare each branch with the healthiest moment before the event and the route changes leading into it (the dotted green line on the timeline, its time in the tree's header): orange means it lost more than half its peers, red dashed means it dropped out completely. Click the timeline strip or drag the slider to scrub through the event; drag across the strip to zoom in on a stretch (double-click it to zoom out). Click a branch to fold it. Playback and exported frames spend more time where updates are happening. The pins on the strip are what <a href="#around">Around this event</a> lists: blue where routes changed, red or orange for a ping round that stood out or another warning or critical event, grey for the rest. Point at one to read it, click it to go there, or drag the slider onto it: the line under the slider says what it is.</p>
 </div>
 <script src="/static/replay.js?v={{ version }}"></script>
 <script>document.addEventListener("DOMContentLoaded", () => initReplay({{ ev.id }}));</script>

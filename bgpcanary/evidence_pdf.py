@@ -94,6 +94,7 @@ def build(cfg, ev, d, pictures=(), charts=(), raw=(), link="", kind_name="", now
                   footer=f"AS{cfg.asn} · event {ev['id']} · evidence report generated {_utc(now, '%Y-%m-%d %H:%M')}")
     _summary(doc, cfg, ev, det, d, now, link, kind_name)
     _around(doc, d)
+    _causes(doc, d)
     _trees(doc, pictures)
     _timeline(doc, d)
     _bgp(doc, d, nm)
@@ -181,6 +182,20 @@ def _around(doc, d):
             doc.para(ln.strip(), indent=12, after=1.5)
         else:
             doc.para(ln, font=pdf.BOLD if ln.endswith(":") else pdf.REGULAR, after=2)
+
+
+def _causes(doc, d):
+    lines = evidence.causes_text(d)[3:]   # (after the text report's own heading)
+    if not lines:
+        return
+    doc.heading("Possible causes", 1)
+    doc.para("Worked out by fixed rules from the data in this report, seen from outside the network. They can be wrong.",
+             size=8.5, color="muted")
+    for ln in lines:
+        if ln.startswith("  - "):
+            doc.para(ln[4:], indent=8, bullet=True, after=1.5)
+        else:
+            doc.para(ln, font=pdf.BOLD, after=2)
 
 
 def _trees(doc, pictures):

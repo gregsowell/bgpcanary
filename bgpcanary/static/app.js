@@ -226,6 +226,18 @@
   };
 })();
 
+// Run `fn` every `ms`, but only while the page is on screen: a tab left open in the background loads nothing. One that
+// came due meanwhile runs as soon as the tab is looked at again.
+window.whileVisible = function (fn, ms) {
+  let last = Date.now(), timer = null;
+  const plan = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => { if (!document.hidden) { last = Date.now(); fn(); plan(); } }, Math.max(0, last + ms - Date.now()));
+  };
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) plan(); });
+  plan();
+};
+
 // Tab icon + title follow outage state, so a background tab shows trouble (checked every minute).
 (function () {
   if (!document.querySelector("header")) return;   // not signed in

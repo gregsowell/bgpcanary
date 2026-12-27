@@ -28,31 +28,49 @@ def chain_text(c, nm):
     return (f"{lbl(c[0])} → " if c[0] else "") + lbl(c[1])
 
 
-def path_changes(conn, prefix, start, end, bookkeeping=False, state=None):
-    """Every change of a RIS peer's path toward `prefix` between `start` and `end`, oldest first, judged against the
-    stored state at `start`: [{"ts", "collector", "peer", "peer_asn", "old", "new", "source", "live"}], old / new the
-    paths as ints (None: no route). A re-announcement of the same path is no change. `bookkeeping`: also the rows
-    that only correct the stored state (the looking glass's resync, seed rows after a restart, stale withdrawals);
-    they count toward the state either way. `state`: db.state_at's rows for `start`, when the caller has them
-    (reading them goes through the prefix's whole history)."""
-    last = {}
-    for r in (db.state_at(conn, prefix, start) if state is None else state):
-        last[(r["collector"], r["peer"])] = (paths.parse_str(r["path"]) if r["kind"] == "A" and r["path"] else None,
-                                             r["peer_asn"])
-    out = []
-    for r in conn.execute("SELECT ts, collector, peer, peer_asn, kind, path, source FROM updates WHERE prefix=? AND ts>? "
-                          "AND ts<=? ORDER BY ts, id", (prefix, start, end)):
-        k = (r["collector"], r["peer"])
-        new = paths.parse_str(r["path"]) if r["kind"] == "A" and r["path"] else None
-        old, pa = last.get(k, (None, None))
-        last[k] = (new, r["peer_asn"] or pa)
-        if old == new:
-            continue
-        live = r["source"] in LIVE_SOURCES
-        if live or bookkeeping:
-            out.append({"ts": r["ts"], "collector": r["collector"], "peer": r["peer"], "peer_asn": r["peer_asn"] or pa,
-                        "old": old, "new": new, "source": r["source"], "live": live})
-    return out
+class Stretch:
+    """The stored routes toward `prefix` from `start` to `end`: `state`, every RIS peer's row as it stood at `start`
+    (db.state_at), and `rows`, every row stored after it. They're read once, here, and serve whatever looks at the
+    stretch: the tree's replay (web.replay_payload), its pins and the bursts of changes."""
+
+    def __init__(self, conn, prefix, start, end):
+        self.prefix, self.start, self.end = prefix, start, end
+        self.state = db.state_at(conn, prefix, start)
+        self.rows = db.updates_between(conn, prefix, start, end)
+
+    def changes(self, bookkeeping=False):
+        """Every change of a RIS peer's path in the stretch, oldest first, judged against the state at its start:
+        [{"ts", "collector", "peer", "peer_asn", "old", "new", "source", "live"}], old / new the paths as ints
+        (None: no route). A re-announcement of the same path is no change. `bookkeeping`: also the rows that only
+        correct the stored state (the looking glass's resync, seed rows after a restart, stale withdrawals); they
+        count toward the state either way."""
+        ints = {}   # each different path is taken apart once: months of updates repeat the same few hundred
+
+        def path(r):
+            s = r["path"] if r["kind"] == "A" else None
+            if not s:
+                return None
+            if s not in ints:
+                ints[s] = paths.parse_str(s)
+            return ints[s]
+        last = {(r["collector"], r["peer"]): (path(r), r["peer_asn"]) for r in self.state}
+        out = []
+        for r in self.rows:
+            k = (r["collector"], r["peer"])
+            new, (old, pa) = path(r), last.get(k, (None, None))
+            last[k] = (new, r["peer_asn"] or pa)
+            if old == new:
+                continue
+            live = r["source"] in LIVE_SOURCES
+            if live or bookkeeping:
+                out.append({"ts": r["ts"], "collector": r["collector"], "peer": r["peer"], "peer_asn": r["peer_asn"] or pa,
+                            "old": old, "new": new, "source": r["source"], "live": live})
+        return out
+
+
+def path_changes(conn, prefix, start, end, bookkeeping=False):
+    """Every change of a RIS peer's path toward `prefix` between `start` and `end` (Stretch.changes)."""
+    return Stretch(conn, prefix, start, end).changes(bookkeeping)
 
 
 def bursts_of(changes, gap=120):

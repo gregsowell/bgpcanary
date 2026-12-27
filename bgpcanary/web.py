@@ -1,5 +1,8 @@
 """FastAPI web UI."""
 import asyncio
+import csv
+import gzip
+import io
 import ipaddress
 import json
 import logging
@@ -19,11 +22,12 @@ from fastapi.templating import Jinja2Templates
 from itsdangerous import BadData, URLSafeTimedSerializer
 from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.datastructures import MutableHeaders
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import (REPO, __version__, alerts, atlas, auth, charts, config, db, evidence, evidence_pdf, maintenance,
                pathfinder, paths, peering, registry, ripe, tracer, transit, tree, updates, watch)
-from .changes import DIRECT, burst_text, bursts_of, chain_key, path_changes
+from .changes import DIRECT, Stretch, burst_text, bursts_of, chain_key, path_changes
 from .service import Service
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
@@ -77,6 +81,33 @@ app.add_middleware(SessionMiddleware, secret_key=cfg.secret_key, session_cookie=
                    max_age=7 * 86400, same_site="strict",
                    https_only=os.environ.get("BGPCANARY_INSECURE_COOKIES") != "1")
 app.mount("/static", StaticFiles(directory=os.path.join(HERE, "static")), name="static")
+
+
+class BrowserSession:
+    """Signed in without "Keep me signed in": the session cookie ends with the browser. SessionMiddleware gives every
+    cookie it writes the same lifetime, so it's taken off that one here, on the way out."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        def until_closed(cookie):   # (a cookie without a lifetime: the browser forgets it when it's closed)
+            parts = cookie.split("; ")
+            return "; ".join(p for p in parts if not p.lower().startswith("max-age=")) if parts[0].startswith("bgpcanary=") else cookie
+
+        async def on_the_way_out(message):
+            if message["type"] == "http.response.start" and (scope.get("session") or {}).get("keep") is False:
+                headers = MutableHeaders(scope=message)
+                cookies = headers.getlist("set-cookie")
+                del headers["set-cookie"]
+                for c in cookies:
+                    headers.append("set-cookie", until_closed(c))
+            await send(message)
+
+        await self.app(scope, receive, on_the_way_out if scope["type"] == "http" else send)
+
+
+app.add_middleware(BrowserSession)   # (added after it, so outside SessionMiddleware: it sees the finished header)
 
 # The headers the bundled nginx adds (deploy/nginx-bgpcanary.conf: keep the two the same). The app sends them itself
 # only in the container image; behind that nginx they'd be sent twice.
@@ -273,12 +304,18 @@ def user(request: Request, allow_must_change=False):
         if not u:
             raise NeedLogin()
         row = auth.get_user(svc.aconn, u)
+        automatic = request.method == "GET" and request.url.path.startswith("/api/")   # (what pages load again by themselves)
         if (not row or request.session.get("v", 0) != row["session_ver"]
-                or not auth.session_valid(svc.aconn, u, request.session.get("sid"))):
+                or not auth.session_valid(svc.aconn, u, request.session.get("sid"), automatic)):
             # deleted, signed out (here or everywhere), or a password / role change since this session started.
             # Cookies from before 1.2.3 have no session id: they sign in once more.
             request.session.clear()
             raise NeedLogin()
+        # The cookie runs out 7 days after it was written, and it's only written again when something in it changes:
+        # without this, everyone would be signed out a week after signing in however much they use the site.
+        now = time.time()
+        if now - request.session.get("at", 0) > 86400:
+            request.session["at"] = int(now)
     request.state.role = row["role"]
     if row["must_change"] and not allow_must_change:
         raise MustChangePassword()
@@ -360,22 +397,27 @@ def cookies_need_https(request):
     return host not in ("localhost", "127.0.0.1", "::1") and not host.endswith(".localhost")
 
 
-def start_session(request, username):
-    """A new server-side session for this browser (a fresh id each time: nothing carries over from before)."""
+def start_session(request, username, keep=True):
+    """A new server-side session for this browser (a fresh id each time: nothing carries over from before). `keep`:
+    "Keep me signed in"; without it the cookie ends with the browser (BrowserSession), and the session after 12 hours
+    unused."""
     row = auth.get_user(svc.aconn, username)
     request.session.clear()
     request.session["user"] = username
     request.session["v"] = row["session_ver"] if row else 0
+    request.session["at"] = int(time.time())
+    if not keep:
+        request.session["keep"] = False
     request.session["sid"] = auth.new_session(svc.aconn, username, client_ip(request),
-                                              request.headers.get("user-agent", ""))
+                                              request.headers.get("user-agent", ""), keep)
     return row
 
 
 def keep_session(request, username):
     """After changing your own password or role (which ends all of the account's sessions), stay signed in here
-    with a new session; every other browser stays signed out."""
+    with a new session, kept or not as this one was; every other browser stays signed out."""
     if request.session.get("user") == username:
-        start_session(request, username)
+        start_session(request, username, keep=request.session.get("keep") is not False)
 
 
 def rconn():
@@ -440,7 +482,7 @@ async def api_loading(request: Request):
 # ---------------------------------------------------------------------- auth
 @app.get("/login", response_class=HTMLResponse)
 async def login_form(request: Request, next: str = "/"):
-    return render(request, "login.html", next=next, error=None, need_https=cookies_need_https(request))
+    return render(request, "login.html", next=next, error=None, keep=True, need_https=cookies_need_https(request))
 
 
 _login_slots = asyncio.Semaphore(4)   # password hashing is deliberately expensive: a few at a time
@@ -475,13 +517,14 @@ def login_refusal(request, message, status):
     each one away costs next to nothing, so the monitoring keeps running."""
     hit = _refusals.get(message)
     if not hit or time.time() - hit[0] > 10:
-        hit = (time.time(), render(request, "login.html", next="/", error=message).body)
+        hit = (time.time(), render(request, "login.html", next="/", error=message, keep=True).body)
         _refusals[message] = hit
     return HTMLResponse(hit[1], status_code=status, headers={"Retry-After": "10"})
 
 
 @app.post("/login")
-async def login(request: Request, username: str = Form(...), password: str = Form(...), next: str = Form("/")):
+async def login(request: Request, username: str = Form(...), password: str = Form(...), next: str = Form("/"),
+                keep: str = Form("1")):
     global _login_waiting
     ip = client_ip(request)
     if _login_waiting >= LOGIN_QUEUE_MAX:
@@ -504,10 +547,10 @@ async def login(request: Request, username: str = Form(...), password: str = For
     if not ok:
         log.warning("failed login for %r from %s", username[:64], ip)
         await asyncio.sleep(1)
-        return render(request, "login.html", next=next, error="Invalid username or password.",
+        return render(request, "login.html", next=next, error="Invalid username or password.", keep=keep == "1",
                       need_https=cookies_need_https(request))
     throttle.success(ip, username, device)
-    row = start_session(request, username)
+    row = start_session(request, username, keep=keep == "1")
     if not next.startswith("/") or next.startswith(("//", "/\\")):   # (only ever a page on this site)
         next = "/"
     resp = RedirectResponse("/account/password" if row and row["must_change"] else next, status_code=303)
@@ -820,11 +863,8 @@ async def api_status(request: Request):
     return {"status": st, "prefixes": s}
 
 
-@app.get("/events", response_class=HTMLResponse)
-async def events_page(request: Request, kind: str = "", severity: str = "", info: int = 0, state: str = "",
-                      page: int = 1):
-    user(request)
-    conn = rconn()
+def events_where(kind, severity, info, state):
+    """The Events page's filters in SQL, for the page and its CSV: ("WHERE ...", args)."""
     where, args = [], []
     if kind:
         where.append("kind=?")
@@ -834,21 +874,78 @@ async def events_page(request: Request, kind: str = "", severity: str = "", info
         args.append(severity)
     elif not info:
         where.append("severity!='info'")
-    state = state if state in ("open", "closed") else ""   # open: still going on (no end yet)
-    if state:
+    if state in ("open", "closed"):
         where.append("end_ts IS NULL" if state == "open" else "end_ts IS NOT NULL")
-    w = ("WHERE " + " AND ".join(where)) if where else ""
+    return ("WHERE " + " AND ".join(where)) if where else "", args
+
+
+@app.get("/events", response_class=HTMLResponse)
+async def events_page(request: Request, kind: str = "", severity: str = "", info: int = 0, state: str = "",
+                      page: int = 1):
+    user(request)
+    conn = rconn()
+    state = state if state in ("open", "closed") else ""   # open: still going on (no end yet)
+    w, args = events_where(kind, severity, info, state)
     total = conn.execute(f"SELECT COUNT(*) c FROM events {w}", args).fetchone()["c"]
     rows = conn.execute(f"SELECT * FROM events {w} ORDER BY start_ts DESC LIMIT 100 OFFSET ?",
                         args + [(page - 1) * 100]).fetchall()
     kinds = [r["kind"] for r in conn.execute("SELECT DISTINCT kind FROM events ORDER BY kind")]
     conn.close()
+    filters = {k: v for k, v in (("state", state), ("kind", kind), ("severity", severity), ("info", info)) if v}
     return render(request, "events.html", rows=rows, total=total, page=page, kind=kind, severity=severity,
-                  info=info, state=state, kinds=kinds, kind_names=KIND_NAMES)
+                  info=info, state=state, kinds=kinds, kind_names=KIND_NAMES, csv_link="/events.csv?" + urlencode(filters))
 
 
 KIND_NAMES = {t["kind"]: t["name"].replace(" (FYI)", "") for t in config.ALERT_TYPES}
 KIND_NAMES.update({"tracking_limit": "Tracking limit reached", "registry": "Registry problem"})
+
+
+FORMULA = re.compile(r"[=+@\t\r-]")   # what makes a spreadsheet take a cell for a formula, at its start
+
+
+def csv_cell(v):
+    """A value for a spreadsheet: text that would be a formula there (an as-set's or a network's name comes from someone
+    else) gets an apostrophe in front, which makes it text."""
+    return f"'{v}" if isinstance(v, str) and FORMULA.match(v) else v
+
+
+def _utc_cell(ts):
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(ts)) if ts else ""
+
+
+EVENT_COLUMNS = {   # the CSV's columns, and what an event's row has for each
+    "id": lambda r: r["id"],
+    "type": lambda r: KIND_NAMES.get(r["kind"], r["kind"].replace("_", " ")),
+    "severity": lambda r: r["severity"],
+    "state": lambda r: "closed" if r["end_ts"] else "open",
+    "prefix": lambda r: r["prefix"],
+    "start_utc": lambda r: _utc_cell(r["start_ts"]),
+    "end_utc": lambda r: _utc_cell(r["end_ts"]),
+    "duration_seconds": lambda r: max(0, round(r["end_ts"] - r["start_ts"])) if r["end_ts"] else None,
+    "lowest_peers": lambda r: r["min_visible"],
+    "usual_peers": lambda r: None if r["baseline"] is None else round(r["baseline"]),
+    "event": lambda r: r["title"],
+    "found": lambda r: "backfill" if r["historical"] else "live",
+}
+
+
+@app.get("/events.csv")
+async def events_csv(request: Request, kind: str = "", severity: str = "", info: int = 0, state: str = ""):
+    """The Events page's list as a CSV file, with the page's filters: every event they match, newest first."""
+    user(request)
+    w, args = events_where(kind, severity, info, state)
+    conn = rconn()
+    try:
+        rows = conn.execute(f"SELECT * FROM events {w} ORDER BY start_ts DESC, id DESC", args).fetchall()
+    finally:
+        conn.close()
+    link, table = _site_base(request) + "/events/", io.StringIO("\ufeff")   # (the mark tells Excel it's UTF-8)
+    table.seek(0, io.SEEK_END)
+    csv.writer(table).writerows(
+        [[*EVENT_COLUMNS, "link"]] + [[csv_cell(of(r)) for of in EVENT_COLUMNS.values()] + [link + str(r["id"])] for r in rows])
+    name = time.strftime("bgpcanary-events-%Y%m%d.csv", time.gmtime())
+    return Response(table.getvalue().encode(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 def event_neighbour(ev):
@@ -1038,17 +1135,24 @@ async def event_pdf(request: Request, eid: int):
                     headers={"Content-Disposition": f'attachment; filename="bgpcanary-event-{eid}-{stamp}.pdf"'})
 
 
-def replay_payload(conn, prefix, s, e, base=None):
+def big_json(request, data):
+    """A tree replay's answer. Weeks of route changes run to megabytes, so it's turned into JSON as it is (FastAPI
+    would first go through every value of it) and compressed when the browser takes that (runs in a worker thread)."""
+    body = json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+    zipped = len(body) > 2000 and "gzip" in request.headers.get("accept-encoding", "").lower()
+    return Response(gzip.compress(body, 4) if zipped else body, media_type="application/json",
+                    headers={"Vary": "Accept-Encoding", **({"Content-Encoding": "gzip"} if zipped else {})})
+
+
+def replay_payload(conn, prefix, s, e, stretch=None):
     """Peer-level path history for [s, e], for the path-tree replay (runs in a worker thread).
 
     Returns the RIB at `s` plus every change inside the window, compactly:
     peers[i] = [collector, peer_ip, peer_asn]; paths[j] = "a b c ... origin";
     init[i] = path index or -1; updates = [[ts, peer_index, path_index_or_-1], ...]
-    `base`: db.state_at's rows for `s`, when the caller has read them.
+    `stretch`: the changes.Stretch from `s` to `e`, when the caller has read it.
     """
-    base = db.state_at(conn, prefix, s) if base is None else base
-    ups = conn.execute("SELECT ts, collector, peer, peer_asn, kind, path FROM updates "
-                       "WHERE prefix=? AND ts>? AND ts<=? ORDER BY ts, id", (prefix, s, e)).fetchall()
+    stretch = stretch or Stretch(conn, prefix, s, e)
     peer_idx, peers, path_idx, plist = {}, [], {}, []
 
     def pi(r):
@@ -1067,11 +1171,11 @@ def replay_payload(conn, prefix, s, e, base=None):
         return path_idx[r["path"]]
 
     init = {}
-    for r in base:
+    for r in stretch.state:
         init[pi(r)] = pa(r)
     last = dict(init)
     updates = []
-    for r in ups:
+    for r in stretch.rows:
         i, j = pi(r), pa(r)
         if last.get(i, -1) == j:
             continue  # re-announcement of the same path (communities etc.) - no change for the tree
@@ -1091,8 +1195,6 @@ def replay_payload(conn, prefix, s, e, base=None):
     return {"asn": cfg.asn, "prefix": prefix, "start": s, "end": e, "peers": peers, "paths": plist,
             "init": [init.get(i, -1) for i in range(len(peers))], "updates": updates, "events": events,
             "names": {str(k): v for k, v in names(conn, asns).items()}}
-
-
 
 
 def event_windows(rows, pad=300):
@@ -1120,14 +1222,7 @@ def activity_windows(conn, prefixes, rows, gap=120, margin=45, min_cut=90):
         keep.append([r["start_ts"] - 60, min((r["end_ts"] or now) + 60, now)])
     for p in prefixes:
         for s, e in event_windows(rows, pad=600):
-            path_of = lambda r: r["path"] if r["kind"] == "A" else None   # noqa: E731
-            last = {(r["collector"], r["peer"]): path_of(r) for r in db.state_at(conn, p, s)}
-            for r in conn.execute("SELECT ts, collector, peer, kind, path FROM updates WHERE prefix=? AND ts>? "
-                                  "AND ts<=? ORDER BY ts, id", (p, s, e)):
-                k, path = (r["collector"], r["peer"]), path_of(r)
-                if last.get(k) != path:   # (a re-announcement of the same path changes nothing)
-                    last[k] = path
-                    stamps.append(r["ts"])
+            stamps += [c["ts"] for c in Stretch(conn, p, s, e).changes(bookkeeping=True)]
     stamps.sort()
     i = 0
     while i < len(stamps):
@@ -1183,8 +1278,7 @@ def stitched_payload(conn, prefix, wins):
             shift += gap - cut
             cuts.append({"at": round(at, 1), "skipped": round(gap), "from": wins[n - 1][1], "to": s})
         segs.append([round(s - shift, 1), round(e - shift, 1), s])
-        for r in conn.execute("SELECT ts, collector, peer, peer_asn, kind, path FROM updates "
-                              "WHERE prefix=? AND ts>? AND ts<=? ORDER BY ts, id", (prefix, s, e)):
+        for r in db.updates_between(conn, prefix, s, e):
             i, j = pi(r), pa(r)
             if last.get(i, -1) != j:   # (a re-announcement of the same path is no change for the tree)
                 last[i] = j
@@ -1252,15 +1346,16 @@ async def upstream_neighbors(data):
 def event_replay(conn, ev):
     """An event's tree replay (runs in a worker thread): the stretch its page's "around this event" covers, half an
     hour either side, with what that panel lists as "marks" for the timeline (evidence.marks). One read of the
-    stored state at the window's start serves both. None when there's no prefix to replay."""
-    s, e = evidence.window(ev)
+    stored routes serves both. None when there's no prefix to replay."""
+    now = time.time()
+    s, e = evidence.window(ev, now)
     # (an event that names no prefix replays the monitored prefix its page is about: see event_page)
     prefix = ev["prefix"] or evidence.focus_prefix(conn, cfg, ev, s, e)[0]
     if not prefix:
         return None
-    base = db.state_at(conn, prefix, s)
-    out = replay_payload(conn, prefix, s, e, base=base)
-    out["marks"] = evidence.marks(conn, cfg, ev, svc.atlas.label, lambda a: names(conn, a), state=(prefix, base))
+    stretch = Stretch(conn, prefix, s, e)
+    out = replay_payload(conn, prefix, s, e, stretch)
+    out["marks"] = evidence.marks(conn, cfg, ev, svc.atlas.label, lambda a: names(conn, a), stretch=stretch, now=now)
     return out
 
 
@@ -1281,7 +1376,7 @@ async def api_event_replay(request: Request, eid: int):
                     "start": ev["start_ts"], "end": ev["end_ts"], "prefix": ev["prefix"]}
     # (the strip shades the event and whatever else was open around it)
     out["events"] = [out["event"]] + [x for x in out["events"] if x["id"] != ev["id"]]
-    return await upstream_neighbors(out)
+    return await asyncio.to_thread(big_json, request, await upstream_neighbors(out))
 
 
 @app.get("/api/events/replay")
@@ -1305,7 +1400,7 @@ async def api_events_replay(request: Request, ids: str = ""):
                       "prefix": r["prefix"], "start": stitched_time(st, r["start_ts"]),
                       "end": stitched_time(st, r["end_ts"]) if r["end_ts"] else None,
                       "real_start": r["start_ts"], "real_end": r["end_ts"]} for r in rows if r["prefix"] in prefixes]
-    return await upstream_neighbors(out)
+    return await asyncio.to_thread(big_json, request, await upstream_neighbors(out))
 
 
 @app.get("/api/replay")
@@ -1315,12 +1410,24 @@ async def api_window_replay(request: Request, prefix: str = None, start: float =
     prefix = prefix or cfg.prefixes[0]
     end = min(end or time.time(), time.time())
     start = max(start or end - 86400, end - 92 * 86400)
-    conn = rconn()
+    parts, marks = await asyncio.to_thread(window_replay, [prefix], start, end)
+    out = dict(parts[0], marks=marks)
+    return await asyncio.to_thread(big_json, request, await upstream_neighbors(out))
+
+
+def window_replay(prefixes, s, e):
+    """The replay data of each of `prefixes` for [s, e], and the pins for the timeline under the tree they share
+    (runs in a worker thread). One prefix's rows at a time: over months they are many."""
+    conn, parts, bursts = rconn(), [], []
     try:
-        out = await asyncio.to_thread(replay_payload, conn, prefix, start, end)
+        for p in prefixes:
+            st = Stretch(conn, p, s, e)
+            parts.append(replay_payload(conn, p, s, e, st))
+            bursts += evidence.window_bursts(st)
+            del st
+        return parts, evidence.window_marks(conn, prefixes, s, e, bursts, lambda a: names(conn, a))
     finally:
         conn.close()
-    return await upstream_neighbors(out)
 
 
 MAX_STRANDS = 12   # strand colors in replay.js
@@ -1362,17 +1469,13 @@ async def api_compare_replay(request: Request, prefixes: str, start: float = Non
         raise HTTPException(400, "no monitored prefixes given")
     end = min(end or time.time(), time.time())
     start = max(start or end - 86400, end - 92 * 86400)
-    conn = rconn()
-    try:
-        parts = [await asyncio.to_thread(replay_payload, conn, p, start, end) for p in want]
-    finally:
-        conn.close()
-    out = merge_replays(parts)
+    parts, marks = await asyncio.to_thread(window_replay, want, start, end)
+    out = dict(merge_replays(parts), marks=marks)
     if combine:   # one strand: every (peer, prefix) pair counts as a path, no per-prefix colors
         del out["peer_prefix"], out["prefixes"]
         out["prefix"] = f"{len(want)} prefixes combined"
         out["combined"] = want
-    return await upstream_neighbors(out)
+    return await asyncio.to_thread(big_json, request, await upstream_neighbors(out))
 
 
 # ------------------------------------------------------------------------------------------------ BGP data page
@@ -2588,7 +2691,7 @@ async def alert_settings_general(request: Request, min_severity: str = Form(""),
 async def alert_settings_email(request: Request, enabled: str = Form(""), smtp_host: str = Form(""),
                                smtp_port: str = Form("587"), security: str = Form("starttls"),
                                username: str = Form(""), password: str = Form(""), clear_password: str = Form(""),
-                               sender: str = Form(""), recipients: str = Form("")):
+                               sender: str = Form(""), recipients: str = Form(""), no_verify: str = Form("")):
     who = admin(request)
     to = [x.strip() for x in re.split(r"[,;\s]+", recipients) if x.strip()]
     try:
@@ -2608,10 +2711,11 @@ async def alert_settings_email(request: Request, enabled: str = Form(""), smtp_h
     d = config.alert_settings_dict(cfg)
     old_pw = d["email"].get("password", "")
     d["email"] = {"enabled": bool(enabled), "smtp_host": smtp_host.strip(), "smtp_port": port,
-                  "starttls": security == "starttls", "ssl": security == "ssl", "username": username.strip(),
-                  "password": "" if clear_password else (password if password else old_pw),
+                  "starttls": security == "starttls", "ssl": security == "ssl", "tls_verify": not no_verify,
+                  "username": username.strip(), "password": "" if clear_password else (password if password else old_pw),
                   "from": sender.strip(), "to": to}
-    _save_alert_settings(d, who, f"email enabled={bool(enabled)} host={smtp_host.strip()}:{port} to={to}")
+    _save_alert_settings(d, who, f"email enabled={bool(enabled)} host={smtp_host.strip()}:{port} to={to}"
+                         + (" certificate not verified" if no_verify else ""))
     return _alerts_redirect("Email settings saved" + ("" if enabled else " (email alerts are off)"), anchor="#email")
 
 

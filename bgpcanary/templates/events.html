@@ -9,6 +9,7 @@
   <label><input type="checkbox" name="info" value="1" {{ 'checked' if info }}> include info (dips, new chains, FYI notices)</label>
   <button type="submit">Filter</button>
   <span class="muted">{{ total }} {{ state ~ ' ' if state }}event{{ 's' if total != 1 }}{% if kind %} of this type{% endif %}</span>
+  {% if total %}<a href="{{ csv_link }}" class="btn" style="margin-left:auto" title="Everything these filters match, for a spreadsheet (times in UTC)">Download CSV</a>{% endif %}
 </form>
 <form class="panel scroll" method="get" action="/events/replay" data-pick>
 <div class="toolbar" style="margin:0 0 8px">

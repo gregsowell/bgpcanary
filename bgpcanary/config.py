@@ -18,6 +18,7 @@ class EmailCfg:
     smtp_port: int = 587
     starttls: bool = True
     ssl: bool = False
+    tls_verify: bool = True   # False: don't check the server's certificate (your own server with a self-signed one)
     username: str = ""
     password: str = ""
     sender: str = "bgpcanary@localhost"
@@ -602,7 +603,8 @@ def alert_settings_dict(cfg) -> dict:
     e = cfg.email
     return {"min_severity": cfg.alert_min_severity, "base_url": cfg.base_url, "kinds": dict(cfg.alert_kinds),
             "email": {"enabled": e.enabled, "smtp_host": e.smtp_host, "smtp_port": e.smtp_port,
-                      "starttls": e.starttls, "ssl": e.ssl, "username": e.username, "password": e.password,
+                      "starttls": e.starttls, "ssl": e.ssl, "tls_verify": e.tls_verify,
+                      "username": e.username, "password": e.password,
                       "from": e.sender, "to": list(e.recipients)},
             "webhooks": [{"name": w.name, "format": w.format, "url": w.url, "enabled": w.enabled}
                          for w in cfg.webhooks]}
@@ -620,7 +622,8 @@ def apply_alert_settings(cfg, data: dict | None) -> None:
     if em is not None:
         cfg.email = EmailCfg(enabled=bool(em.get("enabled")), smtp_host=em.get("smtp_host", ""),
                              smtp_port=int(em.get("smtp_port") or 587), starttls=bool(em.get("starttls")),
-                             ssl=bool(em.get("ssl")), username=em.get("username", ""),
+                             ssl=bool(em.get("ssl")), tls_verify=bool(em.get("tls_verify", True)),
+                             username=em.get("username", ""),
                              password=em.get("password", ""), sender=em.get("from", ""),
                              recipients=list(em.get("to", [])))
     if data.get("webhooks") is not None:
@@ -817,6 +820,7 @@ def _load(path):
             smtp_port=int(em.get("smtp_port", 587)),
             starttls=bool(em.get("starttls", True)),
             ssl=bool(em.get("ssl", False)),
+            tls_verify=bool(em.get("tls_verify", True)),
             username=em.get("username", ""),
             password=em.get("password", ""),
             sender=em.get("from", "bgpcanary@localhost"),

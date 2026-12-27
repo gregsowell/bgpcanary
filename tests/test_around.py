@@ -388,7 +388,7 @@ def test_the_timeline_gets_a_mark_for_each_thing_the_panel_lists(scene, admin_cl
 
 
 def test_marks_of_a_long_event_and_of_a_stretch_not_heard(scene, web):
-    from bgpcanary import db, evidence
+    from bgpcanary import changes, db, evidence
     conn = scene
     ev = conn.execute("SELECT * FROM events WHERE id=9006").fetchone()
     marks = evidence.marks(conn, web.cfg, ev, lambda target: "link-a" if target == LINK else "", lambda asns: {})
@@ -406,8 +406,9 @@ def test_marks_of_a_long_event_and_of_a_stretch_not_heard(scene, web):
     finally:
         conn.execute("UPDATE events SET detail='{}' WHERE id=9001")
         conn.commit()
-    # the state at the window's start, when the caller read it for another prefix, isn't taken for this one's
-    assert evidence.marks(conn, web.cfg, ev, lambda t: "", lambda a: {}, state=(P2, [])) == \
+    # a stretch the caller read for another prefix isn't taken for this one's
+    assert evidence.marks(conn, web.cfg, ev, lambda t: "", lambda a: {},
+                          stretch=changes.Stretch(conn, P2, *evidence.window(ev))) == \
         evidence.marks(conn, web.cfg, ev, lambda t: "", lambda a: {})
     kept = db.kv_get(conn, "gaps", None)
     db.kv_set(conn, "gaps", [[QUIET - 100, QUIET + 200]])

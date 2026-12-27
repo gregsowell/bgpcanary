@@ -81,6 +81,9 @@ form.inline { display: inline-flex; gap: 8px; align-items: center; flex-wrap: wr
 .login { max-width: 360px; margin: 10vh auto; }
 .login label { display: block; margin: 10px 0 4px; color: var(--muted); font-size: 13px; }
 .login input { width: 100%; }
+.login label.keep { margin-top: 14px; color: var(--text); }
+.login label.keep input { width: auto; }
+.login label.keep .muted { display: block; font-size: 12px; margin-top: 2px; }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
 .dot.ok { background: var(--ok); } .dot.bad { background: var(--crit); } .dot.warn { background: var(--warn); }
 .loading-banner { margin-bottom: 16px; padding: 12px 14px; border: 1px solid var(--border); border-left: 4px solid var(--warn);
@@ -93,6 +96,14 @@ form.inline { display: inline-flex; gap: 8px; align-items: center; flex-wrap: wr
 .peer-group { font-size: 14px; margin-top: 2px; }
 .peer-group summary { cursor: pointer; }
 .peer-group > div { font-size: 12px; margin: 4px 0 2px 4px; }
+/* Event page: possible causes (_causes.html) */
+.cause { padding: 10px 0; border-top: 1px solid var(--border); }
+.cause:first-of-type { border-top: 0; padding-top: 0; }
+.cause h3 { font-size: 15px; margin: 0 0 4px; font-weight: 600; }
+.cause h3 .badge { margin-right: 4px; vertical-align: 1px; }
+.cause ul { margin: 2px 0 0; padding-left: 22px; }
+.cause li { margin: 2px 0; overflow-wrap: anywhere; }
+.cause .next { margin-top: 6px; font-size: 14px; }
 dl.kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; }
 dl.kv dt { color: var(--muted); }
 dl.kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
@@ -128,6 +139,11 @@ button.pf-backbtn:disabled { opacity: .6; cursor: default; }
 #events a.kind { color: inherit; }   /* a type in the Events list filters to that type; it stays muted, underlined on hover */
 .rp-gifbox { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
 .rp-gifbox input[type=datetime-local] { padding: 4px 6px; }
+.rp-gifbox button.off { opacity: .55; }
+.rp-ways { margin: 0; justify-content: space-between; }
+.rp-ways[hidden], .rp-ways-list[hidden] { display: none; }
+.rp-ways-list { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.rp-ways-list::before { content: "Ways in:"; color: var(--muted); font-size: 13px; }
 .formgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px 16px; }
 .formgrid label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 13px; }
 .formgrid label input:not([type=checkbox]), .formgrid label select, .formgrid label textarea { color: var(--text); font: inherit; }
@@ -174,6 +190,7 @@ a.card:hover { text-decoration: none; border-color: var(--accent); transform: tr
 .rp-note { margin-top: 6px; padding-top: 5px; border-top: 1px solid var(--border); font-size: 13px; min-height: 19px; }
 .rp-note div { overflow-wrap: anywhere; }
 .rp-note.rp-note-pins { min-height: 2.9em; }   /* (room for a two-line note, so the tree doesn't jump while scrubbing) */
+.rp-note a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .rp-pin { display: inline-block; margin-right: 6px; font-size: 11px; color: var(--muted); }
 .rp-pin-critical { color: var(--crit); } .rp-pin-warning { color: var(--warn); } .rp-pin-routes { color: var(--accent); }
 @media (max-width: 640px) { .rp-tipline { display: none; } }

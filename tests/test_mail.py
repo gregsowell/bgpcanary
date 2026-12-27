@@ -48,7 +48,8 @@ class MailServer:
         self.mail, self.encrypted, self.done = [], False, threading.Event()
         self.sock = socket.create_server(("127.0.0.1", 0))
         self.port = self.sock.getsockname()[1]
-        threading.Thread(target=self.listen, daemon=True).start()
+        self.waiting = threading.Thread(target=self.listen, daemon=True)
+        self.waiting.start()
 
     def listen(self):
         while True:
@@ -60,7 +61,12 @@ class MailServer:
 
     def close(self):
         self.done.set()
+        try:   # (on Linux, closing it isn't enough: while listen() waits for a connection, the port goes on answering)
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:   # (Windows and macOS have no shutdown for a listening socket, and need none)
+            pass
         self.sock.close()
+        self.waiting.join(5)
 
     def serve(self, conn):
         try:
